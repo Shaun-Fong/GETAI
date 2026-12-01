@@ -49,7 +49,7 @@ pub enum Channel {
 impl Channel {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Stable => "release",
+            Self::Stable => "stable",
             Self::Dev => "dev",
         }
     }
