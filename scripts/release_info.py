@@ -131,9 +131,11 @@ def main() -> int:
         parser.error("a dev release version must end with -dev.<n>")
     if channel == "stable" and is_dev:
         parser.error("a stable release cannot use a -dev version")
-    expected_tag = "dev" if channel == "dev" else f"v{args.version}"
-    if args.tag != expected_tag:
-        parser.error(f"tag {args.tag!r} does not match channel (expected {expected_tag!r})")
+    expected_tags = ["dev", f"v{args.version}"] if channel == "dev" else [f"v{args.version}"]
+    if args.tag not in expected_tags:
+        parser.error(
+            f"tag {args.tag!r} does not match channel (expected one of {expected_tags!r})"
+        )
 
     assets = dict(args.asset)
     missing = [platform for platform in PLATFORMS if platform not in assets]
