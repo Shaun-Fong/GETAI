@@ -1,0 +1,405 @@
+//! The launcher's own preferences window. It intentionally uses the same
+//! custom-chrome treatment as the main window.
+
+use egui::{
+    Align2, Color32, CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, TextFormat, Ui, Vec2,
+    ViewportClass, ViewportCommand, ViewportId,
+};
+
+use crate::data::{Branch, Settings};
+use crate::theme;
+use crate::widgets::{self, WindowControl};
+
+const WINDOW_W: f32 = 620.0;
+const WINDOW_H: f32 = 520.0;
+
+pub fn show(
+    ctx: &egui::Context,
+    open: &mut bool,
+    settings: &mut Settings,
+    branches: &[Branch],
+    app_version: &str,
+) {
+    if !*open {
+        return;
+    }
+
+    let viewport_id = ViewportId::from_hash_of("vic-settings-window");
+    let position_key = Id::new("vic-settings-initial-position");
+    let initial = ctx.data(|data| data.get_temp::<bool>(position_key).is_none());
+
+    let mut builder = egui::ViewportBuilder::default()
+        .with_title("Vic 设置")
+        .with_inner_size([WINDOW_W, WINDOW_H])
+        .with_min_inner_size([WINDOW_W, WINDOW_H])
+        .with_decorations(false)
+        .with_resizable(false)
+        .with_icon(crate::icon::app_icon());
+
+    if initial {
+        let parent = ctx
+            .input(|input| input.viewport().outer_rect)
+            .unwrap_or_else(|| ctx.content_rect());
+        let size = Vec2::new(WINDOW_W, WINDOW_H);
+        builder = builder.with_position(parent.center() - size * 0.5);
+        ctx.data_mut(|data| data.insert_temp(position_key, true));
+    }
+
+    let mut explicit_close = false;
+    let mut close_requested = false;
+
+    ctx.show_viewport_immediate(viewport_id, builder, |ui, class| {
+        if ui.input(|input| input.viewport().close_requested()) {
+            close_requested = true;
+        }
+        if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            explicit_close = true;
+        }
+
+        let result = draw(ui, settings, branches, viewport_id, class, app_version);
+        if result {
+            explicit_close = true;
+        }
+    });
+
+    if explicit_close {
+        *open = false;
+        ctx.data_mut(|data| data.remove_temp::<bool>(position_key));
+        if class_supports_windows(ctx) {
+            ctx.send_viewport_cmd_to(viewport_id, ViewportCommand::Close);
+        }
+    } else if close_requested {
+        *open = false;
+        ctx.data_mut(|data| data.remove_temp::<bool>(position_key));
+    }
+}
+
+fn class_supports_windows(ctx: &egui::Context) -> bool {
+    !ctx.embed_viewports()
+}
+
+fn draw(
+    ui: &mut Ui,
+    settings: &mut Settings,
+    branches: &[Branch],
+    viewport_id: ViewportId,
+    class: ViewportClass,
+    app_version: &str,
+) -> bool {
+    let full = ui.max_rect();
+    let painter = ui.painter().with_clip_rect(full);
+    painter.rect_filled(full, 0.0, theme::bg());
+
+    // A frameless titlebar with the same quiet chrome as the main window.
+    let drag_rect =
+        Rect::from_min_max(full.min, Pos2::new(full.right() - 110.0, full.top() + 72.0));
+    let drag = ui.interact(
+        drag_rect,
+        Id::new("vic-settings-drag"),
+        Sense::click_and_drag(),
+    );
+    if drag.drag_started() && class != ViewportClass::EmbeddedWindow {
+        ui.ctx()
+            .send_viewport_cmd_to(viewport_id, ViewportCommand::StartDrag);
+    }
+
+    painter.rect_filled(
+        Rect::from_min_size(
+            Pos2::new(full.left() + 24.0, full.top() + 20.0),
+            Vec2::new(2.0, 18.0),
+        ),
+        1.0,
+        theme::accent(),
+    );
+    painter.text(
+        Pos2::new(full.left() + 36.0, full.top() + 29.0),
+        Align2::LEFT_CENTER,
+        "设置",
+        theme::strong(16.0),
+        theme::text(),
+    );
+    spaced_text(
+        &painter,
+        Pos2::new(full.left() + 36.0, full.top() + 48.0),
+        Align2::LEFT_CENTER,
+        "VIC 启动器偏好",
+        theme::strong(7.5),
+        theme::text_faint(),
+        1.0,
+    );
+
+    let close_rect = Rect::from_min_size(
+        Pos2::new(full.right() - 24.0 - 32.0, full.top() + 20.0),
+        Vec2::new(32.0, 30.0),
+    );
+    if widgets::window_control(
+        ui,
+        close_rect,
+        Id::new("vic-settings-close"),
+        WindowControl::Close,
+        "关闭",
+    )
+    .clicked()
+    {
+        return true;
+    }
+
+    painter.line_segment(
+        [
+            Pos2::new(full.left(), full.top() + 72.0),
+            Pos2::new(full.right(), full.top() + 72.0),
+        ],
+        Stroke::new(1.0, theme::border_soft()),
+    );
+
+    let left = full.left() + 24.0;
+    let right = full.right() - 24.0;
+    let section_y = full.top() + 97.0;
+    spaced_text(
+        &painter,
+        Pos2::new(left, section_y),
+        Align2::LEFT_CENTER,
+        "常规",
+        theme::strong(8.5),
+        theme::text_muted(),
+        1.1,
+    );
+    painter.text(
+        Pos2::new(right, section_y),
+        Align2::RIGHT_CENTER,
+        "设置仅保存在本机",
+        theme::regular(8.5),
+        theme::text_faint(),
+    );
+
+    let mut rows = [
+        (
+            "自动检查更新",
+            "启动时检查 Victory 分支是否有新的构建",
+            &mut settings.check_updates,
+        ),
+        (
+            "下载后自动激活",
+            "构建下载完成后立即设为当前使用的版本",
+            &mut settings.auto_activate,
+        ),
+        (
+            "关闭时最小化到托盘",
+            "点击关闭按钮时隐藏窗口，而不是退出 Vic",
+            &mut settings.minimize_to_tray,
+        ),
+        (
+            "显示详细日志",
+            "在底部进度条中显示下载与校验的每一步",
+            &mut settings.verbose_logs,
+        ),
+    ];
+
+    let row_top = full.top() + 116.0;
+    let row_h = 70.0;
+    let row_count = rows.len();
+    for (slot, (title, description, value)) in rows.iter_mut().enumerate() {
+        let row = Rect::from_min_max(
+            Pos2::new(left, row_top + slot as f32 * row_h),
+            Pos2::new(right, row_top + slot as f32 * row_h + row_h),
+        );
+        setting_row(ui, row, title, description, *value, slot);
+        if slot < row_count - 1 {
+            painter.line_segment(
+                [
+                    Pos2::new(row.left() + 12.0, row.bottom() - 0.5),
+                    Pos2::new(row.right() - 12.0, row.bottom() - 0.5),
+                ],
+                Stroke::new(1.0, theme::tint(theme::border_soft(), 155)),
+            );
+        }
+    }
+
+    let note_y = full.top() + 418.0;
+    painter.circle_filled(Pos2::new(left + 2.5, note_y), 2.0, theme::text_faint());
+    painter.text(
+        Pos2::new(left + 11.0, note_y),
+        Align2::LEFT_CENTER,
+        "分支的启动参数在对应分支的“Victory设置”分页中管理。",
+        theme::regular(8.5),
+        theme::text_faint(),
+    );
+
+    let footer_top = full.bottom() - 72.0;
+    painter.line_segment(
+        [
+            Pos2::new(full.left(), footer_top + 0.5),
+            Pos2::new(full.right(), footer_top + 0.5),
+        ],
+        Stroke::new(1.0, theme::border_soft()),
+    );
+
+    let vic_rect = painter.text(
+        Pos2::new(left, footer_top + 28.0),
+        Align2::LEFT_CENTER,
+        format!("Vic v{app_version}"),
+        theme::strong(9.5),
+        theme::text_secondary(),
+    );
+    painter.text(
+        Pos2::new(vic_rect.right() + 8.0, footer_top + 28.0),
+        Align2::LEFT_CENTER,
+        "·  By ShaunFong",
+        theme::regular(8.5),
+        theme::text_faint(),
+    );
+    painter.text(
+        Pos2::new(left, footer_top + 46.0),
+        Align2::LEFT_CENTER,
+        format!("已监控 {} 个 Victory 分支", branches.len()),
+        theme::regular(8.0),
+        theme::text_faint(),
+    );
+
+    let done_rect = Rect::from_min_size(
+        Pos2::new(right - 96.0, footer_top + 19.0),
+        Vec2::new(96.0, 34.0),
+    );
+    let reset_rect = Rect::from_min_size(
+        Pos2::new(done_rect.left() - 12.0 - 88.0, footer_top + 20.0),
+        Vec2::new(88.0, 32.0),
+    );
+
+    if ghost_button(ui, reset_rect, "恢复默认", "vic-settings-reset").clicked() {
+        *settings = Settings::default();
+    }
+    if primary_button(ui, done_rect, "完成", "vic-settings-done").clicked() {
+        return true;
+    }
+
+    painter.rect_stroke(
+        full.shrink(0.5),
+        CornerRadius::ZERO,
+        Stroke::new(1.0, theme::border()),
+        StrokeKind::Inside,
+    );
+    false
+}
+
+fn setting_row(
+    ui: &mut Ui,
+    rect: Rect,
+    title: &str,
+    description: &str,
+    value: &mut bool,
+    slot: usize,
+) {
+    let response = ui.interact(rect, Id::new(("vic-setting-row", slot)), Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 7.0, theme::surface_hover());
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if response.clicked() {
+        *value = !*value;
+    }
+
+    ui.painter().text(
+        Pos2::new(rect.left() + 12.0, rect.top() + 26.0),
+        Align2::LEFT_CENTER,
+        title,
+        theme::strong(11.5),
+        theme::text_soft(),
+    );
+    ui.painter().text(
+        Pos2::new(rect.left() + 12.0, rect.top() + 46.0),
+        Align2::LEFT_CENTER,
+        description,
+        theme::regular(9.0),
+        theme::text_muted(),
+    );
+
+    let toggle = Rect::from_min_size(
+        Pos2::new(rect.right() - 12.0 - 38.0, rect.center().y - 10.0),
+        Vec2::new(38.0, 20.0),
+    );
+    widgets::paint_toggle(ui, toggle, *value, Id::new(("vic-setting-toggle", slot)));
+}
+
+fn primary_button(ui: &mut Ui, rect: Rect, label: &str, id: &str) -> egui::Response {
+    let response = ui.interact(rect, Id::new(id), Sense::click());
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let fill = if pressed {
+        theme::accent_pressed()
+    } else if hovered {
+        theme::accent_hover()
+    } else {
+        theme::accent()
+    };
+    ui.painter().rect_filled(rect, 7.0, fill);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        theme::strong(10.5),
+        Color32::WHITE,
+    );
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
+fn ghost_button(ui: &mut Ui, rect: Rect, label: &str, id: &str) -> egui::Response {
+    let response = ui.interact(rect, Id::new(id), Sense::click());
+    let hovered = response.hovered();
+    if hovered {
+        ui.painter().rect_filled(rect, 7.0, theme::surface_hover());
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    ui.painter().rect_stroke(
+        rect,
+        7.0,
+        Stroke::new(
+            1.0,
+            if hovered {
+                theme::border_strong()
+            } else {
+                theme::border()
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        theme::regular(9.5),
+        if hovered {
+            theme::text()
+        } else {
+            theme::text_secondary()
+        },
+    );
+    response
+}
+
+fn spaced_text(
+    painter: &egui::Painter,
+    pos: Pos2,
+    align: Align2,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    spacing: f32,
+) {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        text,
+        0.0,
+        TextFormat {
+            font_id: font,
+            color,
+            extra_letter_spacing: spacing,
+            ..Default::default()
+        },
+    );
+    let galley = painter.layout_job(job);
+    let rect = align.anchor_size(pos, galley.size());
+    painter.galley(rect.min, galley, color);
+}

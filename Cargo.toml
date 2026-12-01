@@ -1,0 +1,25 @@
+[package]
+name = "vic"
+version = "0.1.0"
+edition = "2021"
+description = "Vic - a cross-platform launcher for Victory builds"
+authors = ["ShaunFong"]
+license = "MIT"
+
+[dependencies]
+chrono = "0.4"
+egui = "0.37.0"
+eframe = { version = "0.37.0", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "system_fonts",
+    "wayland",
+    "wgpu",
+    "x11",
+] }
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = true
