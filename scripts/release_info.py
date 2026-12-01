@@ -37,6 +37,15 @@ def parse_package(value: str) -> tuple[Path, Path]:
     return Path(spec), Path(path)
 
 
+def parse_package_source(value: str) -> tuple[str, str]:
+    package_id, separator, commit = value.partition("=")
+    if not separator or not package_id or not commit:
+        raise argparse.ArgumentTypeError(
+            f"package source must look like id=commit, got {value!r}"
+        )
+    return package_id, commit
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True, help="release version, e.g. 2026.12.1.0")
@@ -65,7 +74,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--source-commit",
         default="",
-        help="override the source commit recorded in every package",
+        help="override the NVIDIA source commit",
+    )
+    parser.add_argument(
+        "--package-source",
+        action="append",
+        default=[],
+        type=parse_package_source,
+        metavar="ID=COMMIT",
+        help="override a package's built source commit (e.g. foxhound=<sha>)",
     )
     parser.add_argument(
         "--fingerprint",
@@ -141,10 +158,15 @@ def main() -> int:
     if not isinstance(previous_packages, list):
         parser.error(f"previous packages is not a list: {args.previous}")
 
+    source_overrides = dict(args.package_source)
     packages = []
     for spec_path, asset_path in args.package:
         try:
             spec = json.loads(spec_path.read_text(encoding="utf-8"))
+            package_id = spec.get("id", "")
+            override = source_overrides.get(package_id) or (
+                args.source_commit or None if package_id == "nvidia" else None
+            )
             packages.append(
                 build_package_entry(
                     spec,
@@ -152,13 +174,7 @@ def main() -> int:
                     version=args.version,
                     channel=channel,
                     asset_path=asset_path,
-                    # NVIDIA is rebuilt from the latest upstream commit, while
-                    # other packages pin their source in the spec.
-                    source_commit=(
-                        args.source_commit or None
-                        if spec.get("id") == "nvidia"
-                        else spec["source_commit"]
-                    ),
+                    source_commit=override or spec["source_commit"],
                 )
             )
         except (OSError, ValueError, json.JSONDecodeError) as error:

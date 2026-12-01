@@ -1,9 +1,8 @@
 name: Release
 
 on:
-  schedule:
-    # Every hour. GitHub only runs scheduled workflows from the default branch.
-    - cron: "0 * * * *"
+  # Scheduled checks are dispatched from main by scheduler.yml because GitHub
+  # only executes cron workflows from the repository's default branch.
   workflow_dispatch:
     inputs:
       force:
@@ -28,7 +27,7 @@ env:
   NV_REPO: trustno1-coder/VIctory-NVIDIA
   NV_BRANCH: main
   FOX_REPO: readmet3xt-lab/foxhound
-  FOX_PIN: 94c3c5f31748dbe11f7632b6f1e608f6c956a9f9
+  FOX_BRANCH: main
   VIC_DEV_BRANCH: dev
 
 jobs:
@@ -42,6 +41,7 @@ jobs:
       skip: ${{ steps.release.outputs.skip }}
       fingerprint: ${{ steps.release.outputs.fingerprint }}
       source_commit: ${{ steps.release.outputs.source_commit }}
+      fox_sha: ${{ steps.refs.outputs.fox_sha }}
       vic_commit: ${{ steps.release.outputs.vic_commit }}
       previous_tag: ${{ steps.release.outputs.previous_tag }}
       prerelease: ${{ steps.release.outputs.prerelease }}
@@ -106,8 +106,8 @@ jobs:
           env = spec["launch"].get("env", {})
           if len(env) < 45:
               sys.exit(f"Foxhound base env is unexpectedly small: {len(env)}")
-          if spec.get("source_commit") != "94c3c5f31748dbe11f7632b6f1e608f6c956a9f9":
-              sys.exit("Foxhound source commit is not the validated pin")
+          if not str(spec.get("source_commit", "")).strip():
+              sys.exit("Foxhound source commit is empty")
           print(f"Validated {len(params)} Foxhound launch parameters, {len(env)} base env vars")
           print(f"Groups: {', '.join(sorted({p['group'] for p in params}))}")
           PY
@@ -120,14 +120,17 @@ jobs:
           set -euo pipefail
           DEV_SHA=$(git rev-parse HEAD)
           NV_SHA=$(git ls-remote "https://github.com/${NV_REPO}.git" "refs/heads/${NV_BRANCH}" | cut -f1)
-          if [ -z "$DEV_SHA" ] || [ -z "$NV_SHA" ]; then
-            echo "::error::Could not resolve Vic dev or VIctory-NVIDIA source commits"
+          FOX_SHA=$(git ls-remote "https://github.com/${FOX_REPO}.git" "refs/heads/${FOX_BRANCH}" | cut -f1)
+          if [ -z "$DEV_SHA" ] || [ -z "$NV_SHA" ] || [ -z "$FOX_SHA" ]; then
+            echo "::error::Could not resolve Vic dev, VIctory-NVIDIA or Foxhound source commits"
             exit 1
           fi
           printf 'dev_sha=%s\n' "$DEV_SHA" >> "$GITHUB_OUTPUT"
           printf 'nv_sha=%s\n' "$NV_SHA" >> "$GITHUB_OUTPUT"
+          printf 'fox_sha=%s\n' "$FOX_SHA" >> "$GITHUB_OUTPUT"
           echo "Vic dev: $DEV_SHA"
           echo "VIctory-NVIDIA: $NV_SHA"
+          echo "Foxhound: $FOX_SHA"
 
       - name: Fetch previous dev catalogue
         env:
@@ -149,6 +152,7 @@ jobs:
           FORCE: ${{ inputs.force }}
           DEV_SHA: ${{ steps.refs.outputs.dev_sha }}
           NV_SHA: ${{ steps.refs.outputs.nv_sha }}
+          FOX_SHA: ${{ steps.refs.outputs.fox_sha }}
         run: |
           set -euo pipefail
           TODAY=$(TZ=Asia/Shanghai date +%Y.%-m.%-d)
@@ -194,7 +198,7 @@ jobs:
             SPEC_NV=$(sha256sum release/victory-nvidia.json | cut -d' ' -f1)
             SPEC_FOX=$(sha256sum release/victory-foxhound.json | cut -d' ' -f1)
             SCRIPT_HASH=$(cat scripts/update_manifest.py scripts/release_info.py Cargo.lock | sha256sum | cut -d' ' -f1)
-            FINGERPRINT=$(printf '%s\n' "$DEV_SHA" "$NV_SHA" "$SPEC_NV" "$SPEC_FOX" "$FOX_PIN" "$SCRIPT_HASH" | sha256sum | cut -d' ' -f1)
+            FINGERPRINT=$(printf '%s\n' "$DEV_SHA" "$NV_SHA" "$FOX_SHA" "$SPEC_NV" "$SPEC_FOX" "$SCRIPT_HASH" | sha256sum | cut -d' ' -f1)
             SKIP="false"
             if [ "${FORCE:-false}" != "true" ] && [ "$FINGERPRINT" = "$PREV_FP" ]; then
               SKIP="true"
@@ -386,7 +390,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ env.FOX_REPO }}
-          ref: ${{ env.FOX_PIN }}
+          ref: ${{ needs.prepare.outputs.fox_sha }}
           path: foxhound
 
       - name: Check out NVIDIA runtime source
@@ -438,7 +442,7 @@ jobs:
           Microsoft D3D12 runtime files required by Foxhound.
           Their respective licence files are stored beside the DLLs.
           Foxhound source: https://github.com/$env:FOX_REPO
-          Foxhound commit: $env:FOX_PIN
+          Foxhound commit: ${{ needs.prepare.outputs.fox_sha }}
           Built by Vic: ${{ needs.prepare.outputs.version }}
           "@ | Set-Content (Join-Path $stage 'RUNTIME-README.txt') -Encoding utf8
 
@@ -496,6 +500,7 @@ jobs:
           CHANNEL: ${{ needs.prepare.outputs.channel }}
           FINGERPRINT: ${{ needs.prepare.outputs.fingerprint }}
           SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
+          FOX_SHA: ${{ needs.prepare.outputs.fox_sha }}
           VIC_COMMIT: ${{ needs.prepare.outputs.vic_commit }}
         run: |
           set -euo pipefail
@@ -513,6 +518,7 @@ jobs:
             --channel "$CHANNEL" \
             --fingerprint "$FINGERPRINT" \
             --source-commit "$SOURCE_COMMIT" \
+            --package-source "foxhound=$FOX_SHA" \
             --vic-commit "$VIC_COMMIT" \
             --asset windows-x86_64=dist/vic-windows-x86_64.exe \
             --asset linux-x86_64=dist/vic-linux-x86_64 \
@@ -547,7 +553,7 @@ jobs:
     needs:
       - prepare
       - build-vic
-    if: needs.prepare.outputs.channel == 'stable'
+    if: needs.prepare.outputs.channel == 'stable' && (github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'ci:'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

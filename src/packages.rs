@@ -367,6 +367,18 @@ impl Package {
         self.install_dir(working_dir).join("vic.config.json")
     }
 
+    /// Each published version carries its own launch-parameter template. This
+    /// lets a fork change its options without the launcher treating old saved
+    /// values as still valid.
+    pub fn template_path(&self, working_dir: &Path) -> PathBuf {
+        self.install_dir(working_dir).join("vic.launch.json")
+    }
+
+    pub fn load_launch_template(&self, working_dir: &Path) -> Option<LaunchManifest> {
+        let bytes = fs::read(self.template_path(working_dir)).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
     pub fn load_config(&self, working_dir: &Path) -> Option<PackageConfig> {
         let path = self.config_path(working_dir);
         let bytes = fs::read(&path).ok()?;

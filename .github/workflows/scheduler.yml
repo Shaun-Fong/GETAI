@@ -1,0 +1,42 @@
+name: Scheduled dev check
+
+# GitHub only runs scheduled workflows from the default branch. The release
+# workflow itself lives on dev, so this tiny dispatcher checks every 20 minutes
+# whether the dev release pipeline is already busy, then starts it.
+on:
+  schedule:
+    - cron: "*/20 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: scheduled-dev-check
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    name: Dispatch dev release check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger release workflow on dev
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          busy=$(gh run list \
+            --workflow=release.yml \
+            --branch=dev \
+            --limit=5 \
+            --json=status \
+            --jq '[.[] | select(.status == "queued" or .status == "in_progress" or .status == "requested" or .status == "waiting")] | length')
+          if [ "$busy" != "0" ]; then
+            echo "A dev release check is already running; skipping this tick."
+            exit 0
+          fi
+          gh workflow run release.yml --ref dev
+          echo "Dispatched scheduled dev release check."

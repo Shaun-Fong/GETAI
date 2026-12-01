@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -90,6 +92,31 @@ def merge_packages(
     return [merged[package_id] for package_id in order]
 
 
+def ensure_launch_template(spec: dict[str, Any], asset_path: Path) -> None:
+    """Put the version's launch template inside its own package archive."""
+    if not asset_path.is_file() or not zipfile.is_zipfile(asset_path):
+        return
+    with zipfile.ZipFile(asset_path) as archive:
+        if "vic.launch.json" in archive.namelist():
+            return
+
+    temporary = asset_path.with_name(asset_path.name + ".template-tmp")
+    try:
+        with zipfile.ZipFile(asset_path) as source, zipfile.ZipFile(
+            temporary, "w", compression=zipfile.ZIP_DEFLATED
+        ) as target:
+            for info in source.infolist():
+                target.writestr(info, source.read(info.filename))
+            target.writestr(
+                "vic.launch.json",
+                json.dumps(spec["launch"], ensure_ascii=False, indent=2) + "\n",
+            )
+        os.replace(temporary, asset_path)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
 def build_package_entry(
     spec: dict[str, Any],
     *,
@@ -105,6 +132,7 @@ def build_package_entry(
         raise ValueError(f"package spec is missing: {', '.join(missing)}")
     if not asset_path.is_file():
         raise FileNotFoundError(asset_path)
+    ensure_launch_template(spec, asset_path)
     package_id = str(spec["id"])
     if not all(character.isalnum() or character in "-_" for character in package_id):
         raise ValueError(f"unsafe package id: {package_id!r}")

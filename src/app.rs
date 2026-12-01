@@ -234,6 +234,7 @@ impl VicApp {
                             }
                             if self.settings.auto_activate && self.active.is_none() {
                                 self.active = Some(ActiveBuild { branch, build });
+                                self.sync_active_launch();
                             }
                             self.logs.push(
                                 LogLevel::Success,
@@ -424,11 +425,33 @@ impl VicApp {
             });
         }
 
+        self.sync_active_launch();
         self.logs.push(
             LogLevel::Info,
             "CORE",
             format!("已加载 {} 个可用构建包", self.branches.len()),
         );
+    }
+
+    /// Keep the branch-level launch view in sync with the exact activated
+    /// build. Parameter templates/configs are per version, never per branch.
+    fn sync_active_launch(&mut self) {
+        let Some(active) = self.active else {
+            return;
+        };
+        let Some(build) = self
+            .branches
+            .get(active.branch)
+            .and_then(|branch| branch.builds.get(active.build))
+        else {
+            return;
+        };
+        let manifest = build.package.launch.clone();
+        let values = build.values.clone();
+        if let Some(branch) = self.branches.get_mut(active.branch) {
+            branch.launch.manifest = manifest;
+            branch.launch.values = values;
+        }
     }
 
     fn integrity_passed(&self) -> bool {
@@ -1367,10 +1390,9 @@ impl VicApp {
             .iter()
             .filter(|build| build.downloaded)
             .count();
-        let parameters_enabled = downloaded > 0;
-        if self.tab == Tab::Settings && !parameters_enabled {
-            self.tab = Tab::Versions;
-        }
+        // Parameters belong to the activated build, so they are only available
+        // while the currently selected branch is the active one.
+        let parameters_enabled = self.active.map(|active| active.branch) == Some(self.selected);
         painter.text(
             Pos2::new(x + 12.0, rect.top() + 70.0),
             Align2::LEFT_CENTER,
@@ -1409,6 +1431,14 @@ impl VicApp {
                 tab_request = Some(Tab::Settings);
             }
         } else {
+            let response = ui.interact(
+                settings_rect,
+                Id::new("vic-params-tab-disabled"),
+                Sense::hover(),
+            );
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
+            }
             painter.text(
                 settings_rect.center(),
                 Align2::CENTER_CENTER,
@@ -1802,6 +1832,7 @@ impl VicApp {
             Some(TableAction::Activate { branch, build }) => {
                 let label = self.build_label(branch, build);
                 self.active = Some(ActiveBuild { branch, build });
+                self.sync_active_launch();
                 self.logs
                     .push(LogLevel::Success, "BUILD", format!("已激活：{label}"));
             }
@@ -1822,14 +1853,35 @@ impl VicApp {
         if self.branches.is_empty() || rect.height() < 80.0 {
             return;
         }
-        if !self.branches[self.selected]
-            .builds
-            .first()
-            .map(|build| build.downloaded)
-            .unwrap_or(false)
-        {
+        let Some(active) = self.active.filter(|active| active.branch == self.selected) else {
+            let response = ui.interact(rect, Id::new("vic-params-disabled"), Sense::hover());
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
+            }
+            let painter = ui.painter().with_clip_rect(rect);
+            painter.text(
+                rect.center() - Vec2::new(0.0, 10.0),
+                Align2::CENTER_CENTER,
+                "参数设置不可用",
+                theme::strong(15.0),
+                theme::text_faint(),
+            );
+            painter.text(
+                rect.center() + Vec2::new(0.0, 16.0),
+                Align2::CENTER_CENTER,
+                "请先在版本列表中激活当前分支",
+                theme::regular(10.5),
+                theme::text_faint(),
+            );
+            return;
+        };
+        let Some(build) = self.branches[self.selected].builds.get(active.build) else {
+            return;
+        };
+        if !build.downloaded {
             return;
         }
+        let build_index = active.build;
 
         let painter = ui.painter().with_clip_rect(rect);
         painter.text(
@@ -1848,8 +1900,11 @@ impl VicApp {
         );
 
         let selected = self.selected;
-        let manifest = self.branches[selected].launch.manifest.clone();
-        let original_values = self.branches[selected].launch.values.clone();
+        let manifest = self.branches[selected].builds[build_index]
+            .package
+            .launch
+            .clone();
+        let original_values = self.branches[selected].builds[build_index].values.clone();
         let mut values = original_values.clone();
 
         let body = Rect::from_min_max(
@@ -1863,7 +1918,7 @@ impl VicApp {
         );
 
         egui::ScrollArea::vertical()
-            .id_salt(("vic-launch-parameters", selected))
+            .id_salt(("vic-launch-parameters", selected, build_index))
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
                 ui.set_width(body.width());
@@ -2129,14 +2184,12 @@ impl VicApp {
             });
 
         self.branches[selected].launch.values = values.clone();
+        let build = &mut self.branches[selected].builds[build_index];
+        build.values = values.clone();
         if values != original_values {
             let working_dir = PathBuf::from(self.settings.working_dir.trim());
-            if let Some(build) = self.branches[selected].builds.first() {
-                if build.downloaded {
-                    if let Err(error) = build.package.save_config(&working_dir, &values) {
-                        self.logs.push(LogLevel::Error, "SETTINGS", error);
-                    }
-                }
+            if let Err(error) = build.package.save_config(&working_dir, &values) {
+                self.logs.push(LogLevel::Error, "SETTINGS", error);
             }
         }
     }
@@ -3289,7 +3342,7 @@ impl VicApp {
             ctx.request_repaint();
             return;
         }
-        let game_path = Path::new(game_dir).join(&branch.launch.manifest.game.file_name);
+        let game_path = Path::new(game_dir).join(&build.package.launch.game.file_name);
         if !game_path.is_file() {
             self.logs.push(
                 LogLevel::Error,
@@ -3303,7 +3356,8 @@ impl VicApp {
         }
 
         let package = build.package.clone();
-        let values = branch.launch.values.clone();
+        let manifest = build.package.launch.clone();
+        let values = build.values.clone();
         let working_dir = PathBuf::from(self.settings.working_dir.trim());
         let scanned_exe = build
             .local_exe
@@ -3313,14 +3367,10 @@ impl VicApp {
         let (executable, args, env) = if let Some(executable) = scanned_exe {
             let package_dir = executable.parent().unwrap_or(&working_dir);
             let game_dir = game_path.parent().unwrap_or(Path::new(""));
-            let mut env =
-                branch
-                    .launch
-                    .manifest
-                    .environment(package_dir, game_dir, &working_dir, &values);
+            let mut env = manifest.environment(package_dir, game_dir, &working_dir, &values);
             env.entry("VICTORY_GAME_DIR".to_owned())
                 .or_insert_with(|| game_dir.to_string_lossy().into_owned());
-            let mut args = branch.launch.manifest.args(&values);
+            let mut args = manifest.args(&values);
             args.push(game_path.to_string_lossy().into_owned());
             (executable, args, env)
         } else {

@@ -21,6 +21,8 @@ pub struct Build {
     pub size: String,
     pub downloaded: bool,
     pub package: Package,
+    /// Parameter values saved for this exact package version.
+    pub values: BTreeMap<String, String>,
     /// Executable found by the local scanner. `None` means use the package's
     /// regular install location.
     pub local_exe: Option<std::path::PathBuf>,
@@ -216,6 +218,12 @@ pub fn branches_from_packages(packages: &[Package], working_dir: &Path) -> Vec<B
                 .map(human_size)
                 .unwrap_or_else(|| "—".to_owned());
             let downloaded = package.installed(working_dir);
+            let mut package = package.clone();
+            if downloaded {
+                if let Some(template) = package.load_launch_template(working_dir) {
+                    package.launch = template;
+                }
+            }
             let mut launch = LaunchSpec::new(package.launch.clone());
             if downloaded {
                 if let Some(config) = package.load_config(working_dir) {
@@ -223,24 +231,29 @@ pub fn branches_from_packages(packages: &[Package], working_dir: &Path) -> Vec<B
                     launch.manifest.sanitize_values(&mut launch.values);
                 }
             }
+            let accent = accent_for(&package.id);
+            let owner = package.owner.clone();
+            let name = package.name.clone();
+            let version = format!("v{}", package.version);
             let build = Build {
                 date: date.clone(),
                 time: time.clone(),
-                version: format!("v{}", package.version),
+                version,
                 commit,
                 size,
                 downloaded,
-                package: package.clone(),
+                package,
+                values: launch.values.clone(),
                 local_exe: None,
             };
             Branch {
-                owner: package.owner.clone(),
-                name: package.name.clone(),
+                owner,
+                name,
                 updated: date,
                 updated_time: time,
                 builds: vec![build],
                 launch,
-                accent: accent_for(&package.id),
+                accent,
             }
         })
         .collect()
