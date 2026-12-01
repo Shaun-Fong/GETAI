@@ -51,6 +51,9 @@ pub struct Package {
     pub channel: String,
     #[serde(default)]
     pub built_at: String,
+    /// Small compatibility badges shown under the branch name.
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub asset: PackageAsset,
     pub launch: LaunchManifest,
 }

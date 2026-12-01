@@ -119,17 +119,14 @@ jobs:
         run: |
           set -euo pipefail
           DEV_SHA=$(git rev-parse HEAD)
-          NV_SHA=$(git ls-remote "https://github.com/${NV_REPO}.git" "refs/heads/${NV_BRANCH}" | cut -f1)
           FOX_SHA=$(git ls-remote "https://github.com/${FOX_REPO}.git" "refs/heads/${FOX_BRANCH}" | cut -f1)
-          if [ -z "$DEV_SHA" ] || [ -z "$NV_SHA" ] || [ -z "$FOX_SHA" ]; then
-            echo "::error::Could not resolve Vic dev, VIctory-NVIDIA or Foxhound source commits"
+          if [ -z "$DEV_SHA" ] || [ -z "$FOX_SHA" ]; then
+            echo "::error::Could not resolve Vic dev or Foxhound source commits"
             exit 1
           fi
           printf 'dev_sha=%s\n' "$DEV_SHA" >> "$GITHUB_OUTPUT"
-          printf 'nv_sha=%s\n' "$NV_SHA" >> "$GITHUB_OUTPUT"
           printf 'fox_sha=%s\n' "$FOX_SHA" >> "$GITHUB_OUTPUT"
           echo "Vic dev: $DEV_SHA"
-          echo "VIctory-NVIDIA: $NV_SHA"
           echo "Foxhound: $FOX_SHA"
 
       - name: Fetch previous dev catalogue
@@ -138,9 +135,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p previous
-          if ! gh release download dev --pattern info.json --dir previous 2>/dev/null; then
-            echo "No previous dev info.json; this will be a first build"
-            rm -f previous/info.json
+          if ! gh release download dev-latest --pattern info.json --dir previous 2>/dev/null; then
+            if ! gh release download dev --pattern info.json --dir previous 2>/dev/null; then
+              echo "No previous dev info.json; this will be a first build"
+              rm -f previous/info.json
+            fi
           fi
 
       - name: Compute version and fingerprint
@@ -151,7 +150,6 @@ jobs:
           REF: ${{ github.ref }}
           FORCE: ${{ inputs.force }}
           DEV_SHA: ${{ steps.refs.outputs.dev_sha }}
-          NV_SHA: ${{ steps.refs.outputs.nv_sha }}
           FOX_SHA: ${{ steps.refs.outputs.fox_sha }}
         run: |
           set -euo pipefail
@@ -198,18 +196,18 @@ jobs:
             SPEC_NV=$(sha256sum release/victory-nvidia.json | cut -d' ' -f1)
             SPEC_FOX=$(sha256sum release/victory-foxhound.json | cut -d' ' -f1)
             SCRIPT_HASH=$(cat scripts/update_manifest.py scripts/release_info.py Cargo.lock | sha256sum | cut -d' ' -f1)
-            FINGERPRINT=$(printf '%s\n' "$DEV_SHA" "$NV_SHA" "$FOX_SHA" "$SPEC_NV" "$SPEC_FOX" "$SCRIPT_HASH" | sha256sum | cut -d' ' -f1)
+            FINGERPRINT=$(printf '%s\n' "$DEV_SHA" "$FOX_SHA" "$SPEC_NV" "$SPEC_FOX" "$SCRIPT_HASH" | sha256sum | cut -d' ' -f1)
             SKIP="false"
             if [ "${FORCE:-false}" != "true" ] && [ "$FINGERPRINT" = "$PREV_FP" ]; then
               SKIP="true"
             fi
             VERSION="${TODAY}.${GITHUB_RUN_NUMBER}-dev.${GITHUB_RUN_ATTEMPT}"
-            TAG="dev"
+            TAG="v${VERSION}"
             CHANNEL="dev"
             PRERELEASE="true"
-            SOURCE_COMMIT="$NV_SHA"
+            SOURCE_COMMIT=""
             VIC_COMMIT="$DEV_SHA"
-            PREVIOUS_TAG="dev"
+            PREVIOUS_TAG="dev-latest"
           fi
 
           printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
@@ -223,7 +221,7 @@ jobs:
           printf 'prerelease=%s\n' "$PRERELEASE" >> "$GITHUB_OUTPUT"
           echo "Mode: $CHANNEL; version: $VERSION; skip: $SKIP"
           echo "Fingerprint: $FINGERPRINT"
-          echo "NVIDIA source: $SOURCE_COMMIT"
+          echo "NVIDIA package source: frozen previous"
           echo "Vic source: $VIC_COMMIT"
 
   build-vic:
@@ -303,82 +301,6 @@ jobs:
           path: dist/${{ matrix.artifact }}
           if-no-files-found: error
 
-  build-victory-nvidia:
-    name: Build VIctory-NVIDIA
-    needs: prepare
-    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev'
-    runs-on: windows-latest
-    timeout-minutes: 60
-    steps:
-      - name: Check out VIctory-NVIDIA
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ env.NV_REPO }}
-          ref: ${{ needs.prepare.outputs.source_commit }}
-          path: victory-nvidia
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: victory-nvidia
-
-      - name: Build VIctory-NVIDIA
-        working-directory: victory-nvidia
-        run: cargo build --locked --release
-
-      - name: Smoke test launcher
-        working-directory: victory-nvidia
-        shell: pwsh
-        run: |
-          $bytes = [IO.File]::ReadAllBytes("target\release\victory.exe")
-          if ($bytes.Length -lt 1024) { throw "victory.exe is unexpectedly small" }
-          .\target\release\victory.exe play --help | Out-Host
-
-      - name: Bundle runtime files
-        working-directory: victory-nvidia
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $workspace = $env:GITHUB_WORKSPACE
-          $stage = Join-Path $workspace 'dist\stage'
-          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
-          New-Item -ItemType Directory -Force $stage | Out-Null
-
-          .\scripts\get-nvidia-sdks.ps1 -To (Join-Path $stage 'nvidia-sdk')
-          .\scripts\get-amd-fsr.ps1 -To (Join-Path $stage 'fidelityfx')
-          .\scripts\get-d3d12.ps1 -To (Join-Path $stage 'D3D12')
-
-          Copy-Item target\release\victory.exe (Join-Path $stage 'vic-nvidia-victory.exe')
-          Copy-Item LICENSE (Join-Path $stage 'VIctory-NVIDIA-LICENSE.txt') -ErrorAction SilentlyContinue
-
-          @"
-          VIctory-NVIDIA runtime package
-          ==============================
-          This package includes the NVIDIA Streamline, AMD FidelityFX and
-          Microsoft D3D12 runtime files required by VIctory-NVIDIA.
-          Their respective licence files are stored beside the DLLs.
-          Source: https://github.com/$env:NV_REPO
-          Commit: ${{ needs.prepare.outputs.source_commit }}
-          Built by Vic: ${{ needs.prepare.outputs.version }}
-          "@ | Set-Content (Join-Path $stage 'RUNTIME-README.txt') -Encoding utf8
-
-          $zip = Join-Path $workspace 'dist\vic-nvidia-runtime.zip'
-          if (Test-Path $zip) { Remove-Item $zip -Force }
-          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
-          $size = (Get-Item $zip).Length
-          if ($size -lt 50MB) { throw "runtime archive is unexpectedly small: $size bytes" }
-          Write-Host ("Runtime archive: {0:N1} MB" -f ($size / 1MB))
-
-      - name: Upload release asset
-        uses: actions/upload-artifact@v4
-        with:
-          name: asset-victory-nvidia
-          path: dist/vic-nvidia-runtime.zip
-          if-no-files-found: error
-
   build-victory-foxhound:
     name: Build Foxhound
     needs: prepare
@@ -392,13 +314,6 @@ jobs:
           repository: ${{ env.FOX_REPO }}
           ref: ${{ needs.prepare.outputs.fox_sha }}
           path: foxhound
-
-      - name: Check out NVIDIA runtime source
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ env.NV_REPO }}
-          ref: ${{ needs.prepare.outputs.source_commit }}
-          path: runtime-source
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -428,9 +343,9 @@ jobs:
           if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
           New-Item -ItemType Directory -Force $stage | Out-Null
 
-          & .\runtime-source\scripts\get-nvidia-sdks.ps1 -To (Join-Path $stage 'nvidia-sdk')
-          & .\runtime-source\scripts\get-amd-fsr.ps1 -To (Join-Path $stage 'fidelityfx')
-          & .\runtime-source\scripts\get-d3d12.ps1 -To (Join-Path $stage 'D3D12')
+          & .\scripts\runtime\get-nvidia-sdks.ps1 -To (Join-Path $stage 'nvidia-sdk')
+          & .\scripts\runtime\get-amd-fsr.ps1 -To (Join-Path $stage 'fidelityfx')
+          & .\scripts\runtime\get-d3d12.ps1 -To (Join-Path $stage 'D3D12')
 
           Copy-Item .\foxhound\target\release\victory.exe (Join-Path $stage 'vic-foxhound-victory.exe')
           Copy-Item .\foxhound\LICENSE (Join-Path $stage 'FOXHOUND-LICENSE.txt') -ErrorAction SilentlyContinue
@@ -465,7 +380,6 @@ jobs:
     needs:
       - prepare
       - build-vic
-      - build-victory-nvidia
       - build-victory-foxhound
     if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev'
     runs-on: ubuntu-latest
@@ -489,8 +403,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p previous
-          if ! gh release download dev --pattern info.json --dir previous 2>/dev/null; then
-            rm -f previous/info.json
+          if ! gh release download dev-latest --pattern info.json --dir previous 2>/dev/null; then
+            if ! gh release download dev --pattern info.json --dir previous 2>/dev/null; then
+              rm -f previous/info.json
+            fi
           fi
 
       - name: Generate info.json
@@ -524,7 +440,6 @@ jobs:
             --asset linux-x86_64=dist/vic-linux-x86_64 \
             --asset macos-aarch64=dist/vic-macos-aarch64 \
             --asset macos-x86_64=dist/vic-macos-x86_64 \
-            --package release/victory-nvidia.json=dist/vic-nvidia-runtime.zip \
             --package release/victory-foxhound.json=dist/vic-foxhound-runtime.zip \
             "${ANNOUNCEMENT_ARGS[@]}" \
             "${PREVIOUS_ARGS[@]}" \
@@ -540,13 +455,18 @@ jobs:
           VIC_COMMIT: ${{ needs.prepare.outputs.vic_commit }}
         run: |
           set -euo pipefail
-          gh release delete dev --yes --cleanup-tag 2>/dev/null || true
-          git push origin :refs/tags/dev 2>/dev/null || true
-          gh release create dev dist/* \
+          gh release create "v${VERSION}" dist/* \
             --target "$VIC_COMMIT" \
             --title "Vic Dev ${VERSION}" \
             --prerelease \
             --notes "Automated dev build ${VERSION} from ${VIC_COMMIT}."
+          # Repoint the stable discoverability tag without touching old releases.
+          gh release delete dev-latest --yes --cleanup-tag 2>/dev/null || true
+          gh release create dev-latest dist/info.json \
+            --target "$VIC_COMMIT" \
+            --title "Vic dev catalogue" \
+            --prerelease \
+            --notes "Pointer to the newest dev manifest."
 
   publish-stable:
     name: Publish stable (main approval)
@@ -575,7 +495,6 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dev-info
-          gh release download dev --pattern 'vic-nvidia-runtime.zip' --dir dist
           gh release download dev --pattern 'vic-foxhound-runtime.zip' --dir dist
           gh release download dev --pattern 'info.json' --dir dev-info
 
@@ -619,7 +538,6 @@ jobs:
             --asset linux-x86_64=dist/vic-linux-x86_64 \
             --asset macos-aarch64=dist/vic-macos-aarch64 \
             --asset macos-x86_64=dist/vic-macos-x86_64 \
-            --package release/victory-nvidia.json=dist/vic-nvidia-runtime.zip \
             --package release/victory-foxhound.json=dist/vic-foxhound-runtime.zip \
             "${ANNOUNCEMENT_ARGS[@]}" \
             "${PREVIOUS_ARGS[@]}" \

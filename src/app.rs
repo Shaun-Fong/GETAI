@@ -28,7 +28,7 @@ use crate::theme;
 use crate::update::{self, Channel, CheckOutcome, CheckResult, Release};
 use crate::widgets::{self, ActionVariant, WindowControl};
 
-const BRANCH_ROW_H: f32 = 72.0;
+const BRANCH_ROW_H: f32 = 92.0;
 const BUILD_ROW_H: f32 = 56.0;
 const PARAM_CONTROL_W: f32 = 260.0;
 const PARAM_GAP: f32 = 18.0;
@@ -1256,7 +1256,7 @@ impl VicApp {
                     ui.painter().circle_filled(dot_center, 2.7, branch.accent);
 
                     let pill_rect = Rect::from_min_size(
-                        Pos2::new(row_rect.right() - 24.0 - 42.0, row_rect.top() + 17.0),
+                        Pos2::new(row_rect.right() - 24.0 - 42.0, row_rect.top() + 14.0),
                         Vec2::new(42.0, 18.0),
                     );
                     let name_max_x = if is_active {
@@ -1270,7 +1270,7 @@ impl VicApp {
                         Pos2::new(name_max_x, row_rect.bottom()),
                     ));
                     title_painter.text(
-                        Pos2::new(row_rect.left() + 42.0, row_rect.top() + 26.0),
+                        Pos2::new(row_rect.left() + 42.0, row_rect.top() + 22.0),
                         Align2::LEFT_CENTER,
                         format!("{}/{}", branch.owner, branch.name),
                         theme::strong(13.5),
@@ -1281,11 +1281,17 @@ impl VicApp {
                         },
                     );
                     ui.painter().text(
-                        Pos2::new(row_rect.left() + 42.0, row_rect.top() + 47.0),
+                        Pos2::new(row_rect.left() + 42.0, row_rect.top() + 42.0),
                         Align2::LEFT_CENTER,
                         format!("更新于 {} {}", branch.updated, branch.updated_time),
-                        theme::regular(9.5),
+                        theme::regular(9.0),
                         theme::text_faint(),
+                    );
+                    draw_branch_tags(
+                        ui.painter(),
+                        Pos2::new(row_rect.left() + 42.0, row_rect.top() + 65.0),
+                        row_rect.right() - 24.0,
+                        &branch.tags,
                     );
 
                     if is_active {
@@ -3704,6 +3710,43 @@ fn spaced_text(
     let galley = painter.layout_job(job);
     let rect = align.anchor_size(pos, galley.size());
     painter.galley(rect.min, galley, color);
+}
+
+fn tag_color(tag: &str) -> Color32 {
+    match tag {
+        "Win10" => Color32::from_rgb(91, 157, 255),
+        "Win11" => Color32::from_rgb(56, 189, 248),
+        "Linux" => Color32::from_rgb(167, 139, 250),
+        "N卡" => Color32::from_rgb(118, 185, 0),
+        "A卡" => Color32::from_rgb(242, 85, 95),
+        _ => Color32::from_rgb(148, 163, 184),
+    }
+}
+
+fn draw_branch_tags(painter: &egui::Painter, origin: Pos2, max_x: f32, tags: &[String]) {
+    let mut x = origin.x;
+    for tag in tags {
+        let color = tag_color(tag);
+        let galley = painter.layout_no_wrap(tag.clone(), theme::strong(7.2), color);
+        let width = galley.size().x + 10.0;
+        if x + width > max_x {
+            break;
+        }
+        let rect = Rect::from_min_size(Pos2::new(x, origin.y - 7.5), Vec2::new(width, 15.0));
+        painter.rect(
+            rect,
+            7.0,
+            theme::tint(color, 26),
+            Stroke::new(1.0, theme::tint(color, 85)),
+            StrokeKind::Inside,
+        );
+        painter.galley(
+            Pos2::new(x + 5.0, origin.y - galley.size().y * 0.5),
+            galley,
+            color,
+        );
+        x += width + 4.0;
+    }
 }
 
 fn spawn_victory_reader<R: Read + Send + 'static>(

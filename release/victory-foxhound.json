@@ -565,5 +565,11 @@
       "包内包含 NVIDIA Streamline、AMD FidelityFX 与 Microsoft D3D12 运行文件。",
       "Foxhound 的 F1 菜单仍可覆盖部分运行设置。"
     ]
-  }
+  },
+  "tags": [
+    "Win10",
+    "Win11",
+    "N卡",
+    "A卡"
+  ]
 }

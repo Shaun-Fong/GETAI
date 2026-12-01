@@ -550,5 +550,11 @@
       "默认使用 FSR 3；若 DLSS / D3D12 出现异常，请保持 DLSS 关闭并使用 FSR 3。",
       "以下 VICTORY_* 开关来自 Play-VIctory.cmd，通过 victory play --set 覆盖内置默认值；游戏目录与缓存路径由 Vic 设置管理。"
     ]
-  }
+  },
+  "tags": [
+    "Win10",
+    "Win11",
+    "N卡",
+    "A卡"
+  ]
 }

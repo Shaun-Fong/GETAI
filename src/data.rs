@@ -62,6 +62,7 @@ pub struct Branch {
     pub builds: Vec<Build>,
     pub launch: LaunchSpec,
     pub accent: Color32,
+    pub tags: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -232,6 +233,11 @@ pub fn branches_from_packages(packages: &[Package], working_dir: &Path) -> Vec<B
                 }
             }
             let accent = accent_for(&package.id);
+            let tags = if package.tags.is_empty() {
+                default_tags(&package.id)
+            } else {
+                package.tags.clone()
+            };
             let owner = package.owner.clone();
             let name = package.name.clone();
             let version = format!("v{}", package.version);
@@ -254,9 +260,19 @@ pub fn branches_from_packages(packages: &[Package], working_dir: &Path) -> Vec<B
                 builds: vec![build],
                 launch,
                 accent,
+                tags,
             }
         })
         .collect()
+}
+
+fn default_tags(id: &str) -> Vec<String> {
+    let tags: &[&str] = match id {
+        "revictory" | "victory-amd" => &["Win10", "Win11", "A卡"],
+        "mandy" => &["Win10", "Win11", "N卡"],
+        _ => &["Win10", "Win11", "N卡", "A卡"],
+    };
+    tags.iter().map(|tag| (*tag).to_owned()).collect()
 }
 
 #[cfg(test)]

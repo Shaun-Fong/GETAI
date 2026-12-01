@@ -161,6 +161,7 @@ def build_package_entry(
         "version": version,
         "channel": channel,
         "built_at": built_at,
+        "tags": [str(tag) for tag in spec.get("tags", [])],
         "asset": {
             "url": asset_url(tag, asset_path.name),
             **meta,

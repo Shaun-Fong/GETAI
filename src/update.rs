@@ -30,7 +30,7 @@ pub const CURRENT_VERSION: &str = match option_env!("VIC_VERSION") {
 const STABLE_INFO_URL: &str =
     "https://gh-proxy.org/https://github.com/Shaun-Fong/GETAI/releases/latest/download/info.json";
 const DEV_INFO_URL: &str =
-    "https://gh-proxy.org/https://github.com/Shaun-Fong/GETAI/releases/download/dev/info.json";
+    "https://gh-proxy.org/https://github.com/Shaun-Fong/GETAI/releases/download/dev-latest/info.json";
 const RELEASE_PREFIX: &str = "https://github.com/Shaun-Fong/GETAI/releases/download/";
 const PROXY_PREFIX: &str = "https://gh-proxy.org/";
 const USER_AGENT: &str = concat!("Vic-Updater/", env!("CARGO_PKG_VERSION"));
