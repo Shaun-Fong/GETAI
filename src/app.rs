@@ -28,7 +28,7 @@ use crate::theme;
 use crate::update::{self, Channel, CheckOutcome, CheckResult, Release};
 use crate::widgets::{self, ActionVariant, WindowControl};
 
-const BRANCH_ROW_H: f32 = 92.0;
+const BRANCH_ROW_H: f32 = 118.0;
 const BUILD_ROW_H: f32 = 56.0;
 const PARAM_CONTROL_W: f32 = 260.0;
 const PARAM_GAP: f32 = 18.0;
@@ -155,6 +155,7 @@ pub struct VicApp {
     update_state: UpdateState,
     update_rx: Option<Receiver<UpdateMessage>>,
     next_catalog_refresh: f64,
+    refresh_cooldown_until: f64,
     channel: Channel,
     settings_open: bool,
     settings_page: settings::Page,
@@ -195,6 +196,7 @@ impl VicApp {
             update_state: UpdateState::Idle,
             update_rx: None,
             next_catalog_refresh: 0.0,
+            refresh_cooldown_until: 0.0,
             channel,
             settings_open: false,
             settings_page: settings::Page::General,
@@ -721,6 +723,26 @@ impl VicApp {
         ctx.request_repaint();
     }
 
+    fn refresh_catalogue(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|input| input.time);
+        if now < self.refresh_cooldown_until
+            || self.update_rx.is_some()
+            || matches!(
+                self.update_state,
+                UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Installing
+            )
+        {
+            return;
+        }
+
+        self.refresh_cooldown_until = now + 30.0;
+        self.begin_update_check(ctx);
+        if self.update_rx.is_none() {
+            self.refresh_cooldown_until = 0.0;
+        }
+        ctx.request_repaint();
+    }
+
     fn begin_update_check(&mut self, ctx: &egui::Context) {
         if self.update_rx.is_some()
             || matches!(
@@ -854,6 +876,7 @@ impl VicApp {
                         self.present_announcement(announcement);
                     }
                     Err(error) => {
+                        self.refresh_cooldown_until = 0.0;
                         self.update_state = UpdateState::Failed;
                         self.logs
                             .push(LogLevel::Error, "UPDATE", format!("更新检查失败：{error}"));
@@ -1064,7 +1087,7 @@ impl VicApp {
             Pos2::new(rect.left() + 24.0, heading_y),
             Align2::LEFT_CENTER,
             "可用分支",
-            theme::strong(8.5),
+            theme::strong(10.0),
             theme::text_muted(),
             1.15,
         );
@@ -1072,7 +1095,7 @@ impl VicApp {
             Pos2::new(rect.right() - 24.0, heading_y),
             Align2::RIGHT_CENTER,
             format!("{} 个分支", self.branches.len()),
-            theme::regular(8.5),
+            theme::regular(9.5),
             theme::text_faint(),
         );
 
@@ -1115,7 +1138,7 @@ impl VicApp {
             Pos2::new(vic_rect.right() + 8.0, base.y + 4.0),
             Align2::LEFT_CENTER,
             format!("v{}", update::CURRENT_VERSION),
-            theme::regular(9.5),
+            theme::regular(10.5),
             theme::text_faint(),
         );
         if self.channel.is_dev() {
@@ -1123,7 +1146,7 @@ impl VicApp {
                 Pos2::new(version_rect.right() + 6.0, base.y + 4.0),
                 Align2::LEFT_CENTER,
                 "DEV",
-                theme::strong(7.5),
+                theme::strong(8.5),
                 theme::accent(),
             );
         }
@@ -1131,7 +1154,7 @@ impl VicApp {
             Pos2::new(rect.left() + 24.0, rect.top() + 56.0),
             Align2::LEFT_CENTER,
             "By ShaunFong",
-            theme::regular(10.0),
+            theme::regular(11.5),
             theme::text_muted(),
         );
 
@@ -1150,17 +1173,8 @@ impl VicApp {
                 Pos2::new(rect.left() + 24.0, rect.top() + 82.0),
                 Align2::LEFT_CENTER,
                 status,
-                theme::strong(8.5),
+                theme::strong(9.0),
                 color,
-            );
-        } else {
-            painter.rect_filled(
-                Rect::from_min_size(
-                    Pos2::new(rect.left() + 24.0, rect.top() + 76.0),
-                    Vec2::new(18.0, 2.0),
-                ),
-                1.0,
-                theme::accent(),
             );
         }
 
@@ -1248,7 +1262,7 @@ impl VicApp {
                         Stroke::new(1.0, theme::tint(theme::border_soft(), 165)),
                     );
 
-                    let dot_center = Pos2::new(row_rect.left() + 29.0, row_rect.top() + 26.0);
+                    let dot_center = Pos2::new(row_rect.left() + 29.0, row_rect.top() + 30.0);
                     if is_active {
                         ui.painter()
                             .circle_filled(dot_center, 5.5, theme::tint(branch.accent, 44));
@@ -1256,11 +1270,12 @@ impl VicApp {
                     ui.painter().circle_filled(dot_center, 2.7, branch.accent);
 
                     let pill_rect = Rect::from_min_size(
-                        Pos2::new(row_rect.right() - 24.0 - 42.0, row_rect.top() + 14.0),
-                        Vec2::new(42.0, 18.0),
+                        Pos2::new(row_rect.right() - 24.0 - 48.0, row_rect.top() + 77.0),
+                        Vec2::new(48.0, 22.0),
                     );
-                    let name_max_x = if is_active {
-                        pill_rect.left() - 10.0
+                    let name_max_x = row_rect.right() - 24.0;
+                    let tag_max_x = if is_active {
+                        pill_rect.left() - 8.0
                     } else {
                         row_rect.right() - 24.0
                     };
@@ -1270,10 +1285,10 @@ impl VicApp {
                         Pos2::new(name_max_x, row_rect.bottom()),
                     ));
                     title_painter.text(
-                        Pos2::new(row_rect.left() + 42.0, row_rect.top() + 22.0),
+                        Pos2::new(row_rect.left() + 42.0, row_rect.top() + 29.0),
                         Align2::LEFT_CENTER,
                         format!("{}/{}", branch.owner, branch.name),
-                        theme::strong(13.5),
+                        theme::strong(17.0),
                         if is_selected || hovered {
                             theme::text()
                         } else {
@@ -1281,16 +1296,16 @@ impl VicApp {
                         },
                     );
                     ui.painter().text(
-                        Pos2::new(row_rect.left() + 42.0, row_rect.top() + 42.0),
+                        Pos2::new(row_rect.left() + 42.0, row_rect.top() + 56.0),
                         Align2::LEFT_CENTER,
                         format!("更新于 {} {}", branch.updated, branch.updated_time),
-                        theme::regular(9.0),
-                        theme::text_faint(),
+                        theme::regular(12.0),
+                        theme::text_muted(),
                     );
                     draw_branch_tags(
                         ui.painter(),
-                        Pos2::new(row_rect.left() + 42.0, row_rect.top() + 65.0),
-                        row_rect.right() - 24.0,
+                        Pos2::new(row_rect.left() + 42.0, row_rect.top() + 88.0),
+                        tag_max_x,
                         &branch.tags,
                     );
 
@@ -1301,7 +1316,7 @@ impl VicApp {
                             "使用中",
                             theme::accent(),
                             theme::accent_dim(),
-                            theme::strong(8.0),
+                            theme::strong(10.0),
                         );
                     }
 
@@ -1502,15 +1517,34 @@ impl VicApp {
             theme::strong(12.0),
             theme::text_soft(),
         );
+        let now = ui.input(|input| input.time);
+        let remaining = (self.refresh_cooldown_until - now).max(0.0);
+        let checking = self.update_rx.is_some()
+            || matches!(
+                self.update_state,
+                UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Installing
+            );
+        let refresh_enabled = remaining <= 0.0 && !checking;
+        let refresh_label = if checking {
+            "刷新中".to_owned()
+        } else if remaining > 0.0 {
+            format!("刷新 {}s", remaining.ceil() as u64)
+        } else {
+            "刷新".to_owned()
+        };
+        if remaining > 0.0 {
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
+
         let scan_rect = Rect::from_min_size(
             Pos2::new(rect.right() - 104.0, rect.top() + 4.0),
             Vec2::new(104.0, 28.0),
         );
-        let scan = ui.interact(scan_rect, Id::new("vic-scan-local"), Sense::click());
+        let scan = ui.interact(scan_rect, Id::new("vic-refresh-info"), Sense::click());
         painter.rect_filled(
             scan_rect,
             5.0,
-            if scan.hovered() {
+            if refresh_enabled && scan.hovered() {
                 theme::surface_hover()
             } else {
                 theme::surface()
@@ -1521,7 +1555,7 @@ impl VicApp {
             5.0,
             Stroke::new(
                 1.0,
-                if scan.hovered() {
+                if refresh_enabled && scan.hovered() {
                     theme::accent_line()
                 } else {
                     theme::border()
@@ -1532,22 +1566,28 @@ impl VicApp {
         painter.text(
             scan_rect.center(),
             Align2::CENTER_CENTER,
-            "扫描本地",
+            &refresh_label,
             theme::strong(9.0),
-            if scan.hovered() {
+            if refresh_enabled && scan.hovered() {
                 theme::accent()
-            } else {
+            } else if refresh_enabled {
                 theme::text_secondary()
+            } else {
+                theme::text_faint()
             },
         );
-        if scan.hovered() {
+        if refresh_enabled && scan.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if scan
-            .on_hover_text("扫描本地已下载的 Victory，也可选择其他目录")
-            .clicked()
-        {
-            self.scan_local(&ui.ctx().clone());
+        let tooltip = if checking {
+            "正在重新获取 info.json"
+        } else if remaining > 0.0 {
+            "刷新成功后需要等待 30 秒才能再次刷新"
+        } else {
+            "重新获取最新 info.json"
+        };
+        if scan.on_hover_text(tooltip).clicked() && refresh_enabled {
+            self.refresh_catalogue(&ui.ctx().clone());
         }
 
         painter.text(
@@ -3727,25 +3767,25 @@ fn draw_branch_tags(painter: &egui::Painter, origin: Pos2, max_x: f32, tags: &[S
     let mut x = origin.x;
     for tag in tags {
         let color = tag_color(tag);
-        let galley = painter.layout_no_wrap(tag.clone(), theme::strong(7.2), color);
-        let width = galley.size().x + 10.0;
+        let galley = painter.layout_no_wrap(tag.clone(), theme::strong(11.0), color);
+        let width = galley.size().x + 14.0;
         if x + width > max_x {
             break;
         }
-        let rect = Rect::from_min_size(Pos2::new(x, origin.y - 7.5), Vec2::new(width, 15.0));
+        let rect = Rect::from_min_size(Pos2::new(x, origin.y - 11.0), Vec2::new(width, 22.0));
         painter.rect(
             rect,
-            7.0,
-            theme::tint(color, 26),
-            Stroke::new(1.0, theme::tint(color, 85)),
+            11.0,
+            theme::tint(color, 28),
+            Stroke::new(1.0, theme::tint(color, 95)),
             StrokeKind::Inside,
         );
         painter.galley(
-            Pos2::new(x + 5.0, origin.y - galley.size().y * 0.5),
+            Pos2::new(x + 7.0, origin.y - galley.size().y * 0.5),
             galley,
             color,
         );
-        x += width + 4.0;
+        x += width + 6.0;
     }
 }
 
