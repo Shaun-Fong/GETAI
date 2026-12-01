@@ -315,6 +315,13 @@ jobs:
           ref: ${{ needs.prepare.outputs.fox_sha }}
           path: foxhound
 
+      - name: Check out Vic runtime scripts
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ needs.prepare.outputs.vic_commit }}
+          path: vic-source
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
@@ -343,9 +350,9 @@ jobs:
           if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
           New-Item -ItemType Directory -Force $stage | Out-Null
 
-          & .\scripts\runtime\get-nvidia-sdks.ps1 -To (Join-Path $stage 'nvidia-sdk')
-          & .\scripts\runtime\get-amd-fsr.ps1 -To (Join-Path $stage 'fidelityfx')
-          & .\scripts\runtime\get-d3d12.ps1 -To (Join-Path $stage 'D3D12')
+          & .\vic-source\scripts\runtime\get-nvidia-sdks.ps1 -To (Join-Path $stage 'nvidia-sdk')
+          & .\vic-source\scripts\runtime\get-amd-fsr.ps1 -To (Join-Path $stage 'fidelityfx')
+          & .\vic-source\scripts\runtime\get-d3d12.ps1 -To (Join-Path $stage 'D3D12')
 
           Copy-Item .\foxhound\target\release\victory.exe (Join-Path $stage 'vic-foxhound-victory.exe')
           Copy-Item .\foxhound\LICENSE (Join-Path $stage 'FOXHOUND-LICENSE.txt') -ErrorAction SilentlyContinue
