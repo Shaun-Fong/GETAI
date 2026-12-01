@@ -1,6 +1,8 @@
 //! The launcher's own preferences window. It intentionally uses the same
 //! custom-chrome treatment as the main window.
 
+use std::path::Path;
+
 use egui::{
     Align2, Color32, CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, TextFormat, Ui, Vec2,
     ViewportClass, ViewportCommand, ViewportId,
@@ -11,7 +13,7 @@ use crate::theme;
 use crate::widgets::{self, WindowControl};
 
 const WINDOW_W: f32 = 620.0;
-const WINDOW_H: f32 = 520.0;
+const WINDOW_H: f32 = 560.0;
 const TITLE_H: f32 = 72.0;
 const NAV_W: f32 = 154.0;
 const FOOTER_H: f32 = 72.0;
@@ -20,6 +22,7 @@ const NAV_ITEM_H: f32 = 42.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     General,
+    Game,
     About,
 }
 
@@ -27,6 +30,7 @@ impl Page {
     fn label(self) -> &'static str {
         match self {
             Self::General => "基本设置",
+            Self::Game => "游戏设置",
             Self::About => "关于",
         }
     }
@@ -209,6 +213,7 @@ fn draw(
 
     match *page {
         Page::General => draw_general(ui, &painter, content_rect, settings),
+        Page::Game => draw_game(ui, &painter, content_rect, settings, branches),
         Page::About => draw_about(&painter, content_rect, app_version),
     }
 
@@ -226,7 +231,7 @@ fn draw(
 }
 
 fn draw_navigation(ui: &mut Ui, painter: &egui::Painter, nav_rect: Rect, page: &mut Page) {
-    let items = [Page::General, Page::About];
+    let items = [Page::General, Page::Game, Page::About];
     let left = nav_rect.left() + 16.0;
     let width = nav_rect.width() - 32.0;
     let mut top = nav_rect.top() + 22.0;
@@ -317,6 +322,19 @@ fn draw_nav_icon(painter: &egui::Painter, center: Pos2, page: Page, color: Color
                 painter.circle_filled(Pos2::new(knob_x, y), 1.5, color);
             }
         }
+        Page::Game => {
+            let rect = Rect::from_center_size(center, Vec2::new(12.0, 9.0));
+            painter.rect_stroke(rect, 2.0, Stroke::new(1.0, color), StrokeKind::Inside);
+            painter.line_segment(
+                [
+                    Pos2::new(rect.left() + 3.0, rect.top() + 3.0),
+                    Pos2::new(rect.right() - 3.0, rect.top() + 3.0),
+                ],
+                Stroke::new(1.0, color),
+            );
+            painter.circle_filled(Pos2::new(center.x - 2.5, center.y + 1.0), 0.9, color);
+            painter.circle_filled(Pos2::new(center.x + 2.5, center.y + 1.0), 0.9, color);
+        }
         Page::About => {
             painter.circle_stroke(center, 6.0, Stroke::new(1.0, color));
             painter.circle_filled(Pos2::new(center.x, center.y - 2.8), 0.85, color);
@@ -395,15 +413,248 @@ fn draw_general(ui: &mut Ui, painter: &egui::Painter, content_rect: Rect, settin
         }
     }
 
-    let note_y = row_top + row_count as f32 * row_h + 20.0;
+    let workdir_row = Rect::from_min_max(
+        Pos2::new(left, row_top + row_count as f32 * row_h + 4.0),
+        Pos2::new(right, row_top + row_count as f32 * row_h + 62.0),
+    );
+    path_setting_row(
+        ui,
+        painter,
+        workdir_row,
+        "工作目录",
+        "构建包会下载到这里，默认 C:\\Vic",
+        &mut settings.working_dir,
+        "vic-workdir",
+        "选择工作目录",
+        54.0,
+    );
+
+    let note_y = workdir_row.bottom() + 22.0;
     painter.circle_filled(Pos2::new(left + 2.5, note_y), 2.0, theme::text_faint());
     painter.text(
         Pos2::new(left + 11.0, note_y),
         Align2::LEFT_CENTER,
-        "分支的启动参数在对应分支的“参数设置”分页中管理。",
+        "启动参数在对应分支的“参数设置”分页中管理。",
         theme::regular(8.5),
         theme::text_faint(),
     );
+}
+
+fn draw_game(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    content_rect: Rect,
+    settings: &mut Settings,
+    branches: &[Branch],
+) {
+    let left = content_rect.left();
+    let right = content_rect.right();
+    let section_y = content_rect.top() + 25.0;
+    spaced_text(
+        painter,
+        Pos2::new(left, section_y),
+        Align2::LEFT_CENTER,
+        "游戏目录",
+        theme::strong(8.5),
+        theme::text_muted(),
+        1.1,
+    );
+    painter.text(
+        Pos2::new(right, section_y),
+        Align2::RIGHT_CENTER,
+        "只读检测，不会修改游戏文件",
+        theme::regular(8.5),
+        theme::text_faint(),
+    );
+
+    let game_file = branches
+        .iter()
+        .find_map(|branch| {
+            let name = branch.launch.manifest.game.file_name.trim();
+            (!name.is_empty()).then(|| name.to_owned())
+        })
+        .unwrap_or_else(|| "game_scarlett_master.exe".to_owned());
+
+    painter.text(
+        Pos2::new(left, content_rect.top() + 56.0),
+        Align2::LEFT_CENTER,
+        "GTA VI 游戏文件夹",
+        theme::strong(11.5),
+        theme::text_soft(),
+    );
+    painter.text(
+        Pos2::new(left, content_rect.top() + 76.0),
+        Align2::LEFT_CENTER,
+        format!("必须包含 {game_file}；Vic 不会读取或上传游戏内容。"),
+        theme::regular(8.7),
+        theme::text_faint(),
+    );
+
+    let field_top = content_rect.top() + 96.0;
+    let browse_w = 64.0;
+    let field_rect = Rect::from_min_size(
+        Pos2::new(left, field_top),
+        Vec2::new(right - left - browse_w - 10.0, 32.0),
+    );
+    let browse_rect = Rect::from_min_size(
+        Pos2::new(field_rect.right() + 10.0, field_top),
+        Vec2::new(browse_w, 32.0),
+    );
+    let mut field_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(field_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    field_ui.add_sized(
+        field_rect.size(),
+        egui::TextEdit::singleline(&mut settings.game_dir)
+            .id_salt("vic-game-dir-field")
+            .hint_text("选择或粘贴游戏文件夹路径")
+            .font(theme::regular(10.0)),
+    );
+    if ghost_button(ui, browse_rect, "浏览", "vic-game-dir-browse").clicked() {
+        if let Some(path) = pick_folder(&settings.game_dir) {
+            settings.game_dir = path;
+        }
+    }
+
+    let status_y = field_top + 58.0;
+    if settings.game_dir.trim().is_empty() {
+        painter.circle_filled(Pos2::new(left + 3.0, status_y), 2.2, theme::text_faint());
+        painter.text(
+            Pos2::new(left + 12.0, status_y),
+            Align2::LEFT_CENTER,
+            "尚未设置游戏目录，启动功能将保持禁用",
+            theme::regular(9.0),
+            theme::text_muted(),
+        );
+    } else {
+        let root = Path::new(settings.game_dir.trim());
+        let found = root.join(&game_file).is_file();
+        let color = if found {
+            theme::success()
+        } else {
+            theme::close_hover()
+        };
+        painter.circle_filled(Pos2::new(left + 3.0, status_y), 2.2, color);
+        painter.text(
+            Pos2::new(left + 12.0, status_y),
+            Align2::LEFT_CENTER,
+            if found {
+                format!("已找到 {game_file}")
+            } else if root.is_dir() {
+                format!("目录中没有找到 {game_file}")
+            } else {
+                "游戏目录不存在".to_owned()
+            },
+            theme::regular(9.0),
+            color,
+        );
+    }
+
+    let card = Rect::from_min_max(
+        Pos2::new(left, content_rect.top() + 196.0),
+        Pos2::new(right, content_rect.top() + 294.0),
+    );
+    painter.rect_filled(card, 8.0, theme::surface());
+    painter.rect_stroke(
+        card,
+        8.0,
+        Stroke::new(1.0, theme::border_soft()),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        Pos2::new(card.left() + 16.0, card.top() + 28.0),
+        Align2::LEFT_CENTER,
+        "完整性检测",
+        theme::strong(10.5),
+        theme::text_soft(),
+    );
+    painter.text(
+        Pos2::new(card.left() + 16.0, card.top() + 50.0),
+        Align2::LEFT_CENTER,
+        "在主界面的“游戏完整性检测”分页中运行校验。",
+        theme::regular(8.7),
+        theme::text_muted(),
+    );
+    painter.text(
+        Pos2::new(card.left() + 16.0, card.top() + 68.0),
+        Align2::LEFT_CENTER,
+        "关键文件全部匹配后，启动按钮才会解锁。",
+        theme::regular(8.7),
+        theme::text_faint(),
+    );
+}
+
+fn path_setting_row(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    title: &str,
+    description: &str,
+    value: &mut String,
+    id: &str,
+    browse_label: &str,
+    button_w: f32,
+) {
+    let field_w = 188.0;
+    let field_rect = Rect::from_min_size(
+        Pos2::new(
+            rect.right() - button_w - 10.0 - field_w,
+            rect.center().y - 14.0,
+        ),
+        Vec2::new(field_w, 28.0),
+    );
+    let browse_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - button_w, rect.center().y - 14.0),
+        Vec2::new(button_w, 28.0),
+    );
+
+    painter.text(
+        Pos2::new(rect.left() + 12.0, rect.top() + 22.0),
+        Align2::LEFT_CENTER,
+        title,
+        theme::strong(10.5),
+        theme::text_soft(),
+    );
+    painter.text(
+        Pos2::new(rect.left() + 12.0, rect.top() + 41.0),
+        Align2::LEFT_CENTER,
+        description,
+        theme::regular(8.3),
+        theme::text_faint(),
+    );
+
+    let mut field_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(field_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    field_ui.add_sized(
+        field_rect.size(),
+        egui::TextEdit::singleline(value)
+            .id_salt(id)
+            .hint_text("路径")
+            .font(theme::regular(9.2)),
+    );
+    if ghost_button(ui, browse_rect, browse_label, &format!("{id}-browse")).clicked() {
+        if let Some(path) = pick_folder(value) {
+            *value = path;
+        }
+    }
+}
+
+fn pick_folder(current: &str) -> Option<String> {
+    let mut dialog = rfd::FileDialog::new();
+    if !current.trim().is_empty() {
+        let path = Path::new(current.trim());
+        if path.is_dir() {
+            dialog = dialog.set_directory(path);
+        }
+    }
+    dialog
+        .pick_folder()
+        .map(|path| path.to_string_lossy().into_owned())
 }
 
 fn draw_about(painter: &egui::Painter, content_rect: Rect, app_version: &str) {
@@ -448,7 +699,7 @@ fn draw_footer(
     painter.text(
         Pos2::new(full.left() + 35.0, footer_top + 28.0),
         Align2::LEFT_CENTER,
-        format!("已监控 {} 个 Victory 分支", branches.len()),
+        format!("已监控 {} 个可用分支", branches.len()),
         theme::regular(8.5),
         theme::text_faint(),
     );

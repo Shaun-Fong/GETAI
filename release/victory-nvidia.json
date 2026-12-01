@@ -14,7 +14,9 @@
       "label": "GTA VI",
       "file_name": "game_scarlett_master.exe"
     },
-    "base_args": ["play"],
+    "base_args": [
+      "play"
+    ],
     "parameters": [
       {
         "id": "series",
@@ -24,11 +26,21 @@
           "kind": "select",
           "default": "series-x",
           "choices": [
-            {"label": "Series X", "value": "series-x"},
-            {"label": "Series S", "value": "series-s"}
+            {
+              "label": "Series X",
+              "value": "series-x"
+            },
+            {
+              "label": "Series S",
+              "value": "series-s"
+            }
           ]
         },
-        "apply": {"kind": "flag", "arg": "--series-s", "when": "series-s"}
+        "apply": {
+          "kind": "flag",
+          "arg": "--series-s",
+          "when": "series-s"
+        }
       },
       {
         "id": "resolution",
@@ -38,12 +50,24 @@
           "kind": "select",
           "default": "1440",
           "choices": [
-            {"label": "2560 × 1440", "value": "1440"},
-            {"label": "1080p → 1440p", "value": "1080to1440"},
-            {"label": "3840 × 2160", "value": "4k"}
+            {
+              "label": "2560 × 1440",
+              "value": "1440"
+            },
+            {
+              "label": "1080p → 1440p",
+              "value": "1080to1440"
+            },
+            {
+              "label": "3840 × 2160",
+              "value": "4k"
+            }
           ]
         },
-        "apply": {"kind": "value", "arg": "--res"}
+        "apply": {
+          "kind": "value",
+          "arg": "--res"
+        }
       },
       {
         "id": "dlss",
@@ -51,16 +75,34 @@
         "help": "使用 NVIDIA DLSS 代替游戏自带放大；需要 NVIDIA 运行文件。",
         "control": {
           "kind": "select",
-          "default": "quality",
+          "default": "off",
           "choices": [
-            {"label": "关闭", "value": "off"},
-            {"label": "DLAA", "value": "dlaa"},
-            {"label": "质量", "value": "quality"},
-            {"label": "平衡", "value": "balanced"},
-            {"label": "性能", "value": "performance"}
+            {
+              "label": "关闭",
+              "value": "off"
+            },
+            {
+              "label": "DLAA",
+              "value": "dlaa"
+            },
+            {
+              "label": "质量",
+              "value": "quality"
+            },
+            {
+              "label": "平衡",
+              "value": "balanced"
+            },
+            {
+              "label": "性能",
+              "value": "performance"
+            }
           ]
         },
-        "apply": {"kind": "value", "arg": "--dlss"}
+        "apply": {
+          "kind": "value",
+          "arg": "--dlss"
+        }
       },
       {
         "id": "framegen",
@@ -73,14 +115,27 @@
           "max": 6,
           "step": 1
         },
-        "apply": {"kind": "value", "arg": "--framegen", "omit": ["0"]}
+        "apply": {
+          "kind": "value",
+          "arg": "--framegen",
+          "omit": [
+            "0"
+          ]
+        }
       },
       {
         "id": "framegen_ready",
         "label": "预启用帧生成",
         "help": "启动时准备好但不开启，可在 F1 菜单中切换；可能影响首段性能。",
-        "control": {"kind": "toggle", "default": false},
-        "apply": {"kind": "flag", "arg": "--framegen-ready", "when": "true"}
+        "control": {
+          "kind": "toggle",
+          "default": false
+        },
+        "apply": {
+          "kind": "flag",
+          "arg": "--framegen-ready",
+          "when": "true"
+        }
       },
       {
         "id": "fg_type",
@@ -88,14 +143,26 @@
         "help": "auto 会在支持时使用 DLSS，否则使用 AMD FSR 3。",
         "control": {
           "kind": "select",
-          "default": "auto",
+          "default": "fsr",
           "choices": [
-            {"label": "自动", "value": "auto"},
-            {"label": "DLSS", "value": "dlss"},
-            {"label": "FSR 3", "value": "fsr"}
+            {
+              "label": "自动",
+              "value": "auto"
+            },
+            {
+              "label": "DLSS",
+              "value": "dlss"
+            },
+            {
+              "label": "FSR 3",
+              "value": "fsr"
+            }
           ]
         },
-        "apply": {"kind": "value", "arg": "--fg-type"}
+        "apply": {
+          "kind": "value",
+          "arg": "--fg-type"
+        }
       },
       {
         "id": "fps",
@@ -108,19 +175,352 @@
           "max": 1000,
           "step": 10
         },
-        "apply": {"kind": "value", "arg": "--fps", "omit": ["1000"]}
+        "apply": {
+          "kind": "value",
+          "arg": "--fps",
+          "omit": [
+            "1000"
+          ]
+        }
       },
       {
         "id": "preload",
         "label": "预加载着色器",
         "help": "启动前编译全部着色器，耗时较长，但可减少首次游玩卡顿。",
-        "control": {"kind": "toggle", "default": false},
-        "apply": {"kind": "flag", "arg": "--preload", "when": "true"}
+        "control": {
+          "kind": "toggle",
+          "default": false
+        },
+        "apply": {
+          "kind": "flag",
+          "arg": "--preload",
+          "when": "true"
+        }
+      },
+      {
+        "id": "victory_ambient_air",
+        "label": "环境空气感",
+        "help": "VICTORY_AMBIENT_AIR，环境光空气感强度。脚本默认 1.5。",
+        "control": {
+          "kind": "decimal",
+          "default": 1.5,
+          "min": 0.0,
+          "max": 8.0,
+          "step": 0.1
+        },
+        "apply": {
+          "kind": "set",
+          "name": "VICTORY_AMBIENT_AIR"
+        }
+      },
+      {
+        "id": "victory_ambient",
+        "label": "环境光强度",
+        "help": "VICTORY_AMBIENT，环境光整体强度。脚本默认 0.8。",
+        "control": {
+          "kind": "decimal",
+          "default": 0.8,
+          "min": 0.0,
+          "max": 4.0,
+          "step": 0.05
+        },
+        "apply": {
+          "kind": "set",
+          "name": "VICTORY_AMBIENT"
+        }
+      },
+      {
+        "id": "victory_texture_no_wait",
+        "label": "纹理不等待",
+        "help": "VICTORY_TEXTURE_NO_WAIT=1，纹理未就绪时不阻塞主线程。",
+        "control": {
+          "kind": "toggle",
+          "default": true
+        },
+        "apply": {
+          "kind": "set",
+          "name": "VICTORY_TEXTURE_NO_WAIT"
+        }
+      },
+      {
+        "id": "victory_relay",
+        "label": "中继批次",
+        "help": "VICTORY_RELAY=2，图形中继批次。",
+        "control": {
+          "kind": "number",
+          "default": 2,
+          "min": 0,
+          "max": 16,
+          "step": 1
+        },
+        "apply": {
+          "kind": "set",
+          "name": "VICTORY_RELAY"
+        }
+      },
+      {
+        "id": "victory_wide_back",
+        "label": "宽回写",
+        "help": "VICTORY_WIDE_BACK=1，使用宽回写路径。",
+        "control": {
+          "kind": "toggle",
+          "default": true
+        },
+        "apply": {
+          "kind": "set",
+          "name": "VICTORY_WIDE_BACK"
+        }
+      },
+      {
+        "id": "victory_card_rehash_runs",
+        "label": "显存重哈希轮次",
+        "help": "VICTORY_CARD_REHASH_RUNS=1。",
+        "control": {
+          "kind": "number",
+          "default": 1,
+          "min": 0,
+          "max": 8,
+          "step": 1
+        },
+        "apply": {
+          "kind": "set",
+          "name": "VICTORY_CARD_REHASH_RUNS"
+        }
+      },
+      {
+        "id": "victory_join_copies",
+        "label": "合并副本",
+        "help": "VICTORY_JOIN_COPIES=1。",
+        "control": {
+          "kind": "number",
+          "default": 1,
+          "min": 0,
+          "max": 8,
+          "step": 1
+        },
+        "apply": {
+          "kind": "set",
+          "name": "VICTORY_JOIN_COPIES"
+        }
+      },
+      {
+        "id": "victory_indirect_window",
+        "label": "间接窗口",
+        "help": "VICTORY_INDIRECT_WINDOW=1。",
+        "control": {
+          "kind": "number",
+          "default": 1,
+          "min": 0,
+          "max": 8,
+          "step": 1
+        },
+        "apply": {
+          "kind": "set",
+          "name": "VICTORY_INDIRECT_WINDOW"
+        }
+      },
+      {
+        "id": "victory_relay_copy",
+        "label": "中继复制",
+        "help": "VICTORY_RELAY_COPY=1。",
+        "control": {
+          "kind": "toggle",
+          "default": true
+        },
+        "apply": {
+          "kind": "set",
+          "name": "VICTORY_RELAY_COPY"
+        }
+      },
+      {
+        "id": "victory_card_steps",
+        "label": "显存步骤",
+        "help": "VICTORY_CARD_STEPS=2。",
+        "control": {
+          "kind": "number",
+          "default": 2,
+          "min": 0,
+          "max": 8,
+          "step": 1
+        },
+        "apply": {
+          "kind": "set",
+          "name": "VICTORY_CARD_STEPS"
+        }
+      },
+      {
+        "id": "victory_indirect_batch",
+        "label": "间接批次",
+        "help": "VICTORY_INDIRECT_BATCH=2。",
+        "control": {
+          "kind": "number",
+          "default": 2,
+          "min": 0,
+          "max": 8,
+          "step": 1
+        },
+        "apply": {
+          "kind": "set",
+          "name": "VICTORY_INDIRECT_BATCH"
+        }
+      },
+      {
+        "id": "victory_map_threads",
+        "label": "地图线程",
+        "help": "VICTORY_MAP_THREADS=1，地图加载线程数。",
+        "control": {
+          "kind": "number",
+          "default": 1,
+          "min": 1,
+          "max": 16,
+          "step": 1
+        },
+        "apply": {
+          "kind": "set",
+          "name": "VICTORY_MAP_THREADS"
+        }
+      },
+      {
+        "id": "victory_card_awake",
+        "label": "显存保持唤醒",
+        "help": "VICTORY_CARD_AWAKE=0；开启后可能减少空闲等待，也可能卡住菜单。",
+        "control": {
+          "kind": "toggle",
+          "default": false
+        },
+        "apply": {
+          "kind": "set",
+          "name": "VICTORY_CARD_AWAKE"
+        }
+      },
+      {
+        "id": "victory_show_after",
+        "label": "显示后提交",
+        "help": "VICTORY_SHOW_AFTER=1。",
+        "control": {
+          "kind": "number",
+          "default": 1,
+          "min": 0,
+          "max": 8,
+          "step": 1
+        },
+        "apply": {
+          "kind": "set",
+          "name": "VICTORY_SHOW_AFTER"
+        }
+      },
+      {
+        "id": "victory_thin",
+        "label": "薄资源",
+        "help": "VICTORY_THIN=1，启用薄资源路径。",
+        "control": {
+          "kind": "toggle",
+          "default": true
+        },
+        "apply": {
+          "kind": "set",
+          "name": "VICTORY_THIN"
+        }
+      },
+      {
+        "id": "victory_join_parts",
+        "label": "合并分片",
+        "help": "VICTORY_JOIN_PARTS=8。",
+        "control": {
+          "kind": "number",
+          "default": 8,
+          "min": 1,
+          "max": 32,
+          "step": 1
+        },
+        "apply": {
+          "kind": "set",
+          "name": "VICTORY_JOIN_PARTS"
+        }
+      },
+      {
+        "id": "victory_upload_ahead",
+        "label": "提前上传",
+        "help": "VICTORY_UPLOAD_AHEAD=1。",
+        "control": {
+          "kind": "toggle",
+          "default": true
+        },
+        "apply": {
+          "kind": "set",
+          "name": "VICTORY_UPLOAD_AHEAD"
+        }
+      },
+      {
+        "id": "victory_levels_on_demand",
+        "label": "按需加载关卡",
+        "help": "VICTORY_LEVELS_ON_DEMAND=1。",
+        "control": {
+          "kind": "toggle",
+          "default": true
+        },
+        "apply": {
+          "kind": "set",
+          "name": "VICTORY_LEVELS_ON_DEMAND"
+        }
+      },
+      {
+        "id": "victory_card_buffers_min_kb",
+        "label": "显存缓冲下限 (KB)",
+        "help": "VICTORY_CARD_BUFFERS_MIN_KB=64。",
+        "control": {
+          "kind": "number",
+          "default": 64,
+          "min": 0,
+          "max": 4096,
+          "step": 16
+        },
+        "apply": {
+          "kind": "set",
+          "name": "VICTORY_CARD_BUFFERS_MIN_KB"
+        }
+      },
+      {
+        "id": "victory_log",
+        "label": "Victory 日志级别",
+        "help": "VICTORY_LOG，脚本默认 warn。日志位于 %LOCALAPPDATA%\\victory\\logs。",
+        "control": {
+          "kind": "select",
+          "default": "warn",
+          "choices": [
+            {
+              "label": "错误",
+              "value": "error"
+            },
+            {
+              "label": "警告",
+              "value": "warn"
+            },
+            {
+              "label": "信息",
+              "value": "info"
+            },
+            {
+              "label": "调试",
+              "value": "debug"
+            },
+            {
+              "label": "跟踪",
+              "value": "trace"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "set",
+          "name": "VICTORY_LOG"
+        }
       }
     ],
     "notes": [
       "F1 菜单会覆盖本次启动传入的部分设置。",
-      "首次启动会按需下载 NVIDIA / AMD / D3D12 运行文件。"
+      "首次启动会按需下载 NVIDIA / AMD / D3D12 运行文件。",
+      "默认使用 FSR 3；若 DLSS / D3D12 出现异常，请保持 DLSS 关闭并使用 FSR 3。",
+      "以下 VICTORY_* 开关来自 Play-VIctory.cmd，通过 victory play --set 覆盖内置默认值；游戏目录与缓存路径由 Vic 设置管理。"
     ]
   }
 }

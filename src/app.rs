@@ -2,14 +2,15 @@
 //! persistent launch footer. Everything here is presentation-only for now.
 
 use std::{
-    path::PathBuf,
-    process::Command,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    process::{Child, Command},
     sync::{
         atomic::{AtomicBool, AtomicU8, Ordering},
         mpsc::{self, Receiver, Sender, TryRecvError},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use egui::{
@@ -18,6 +19,7 @@ use egui::{
 };
 
 use crate::data::{ActiveBuild, Branch, Settings};
+use crate::gamecheck::{self, CheckEvent, CheckMode, IntegrityReport};
 use crate::logs::{LogBook, LogLevel};
 use crate::packages::{self, Package};
 use crate::settings;
@@ -27,11 +29,27 @@ use crate::widgets::{self, ActionVariant, WindowControl};
 
 const BRANCH_ROW_H: f32 = 72.0;
 const BUILD_ROW_H: f32 = 56.0;
+const PARAM_CONTROL_W: f32 = 260.0;
+const PARAM_GAP: f32 = 18.0;
+const LAUNCH_STARTUP_SECS: u64 = 30;
+const LAUNCH_DOTS_MS: u128 = 450;
+const CATALOG_REFRESH_SECS: f64 = 20.0 * 60.0;
+const CATALOG_RETRY_SECS: f64 = 30.0;
+
+fn launch_status(elapsed: Duration) -> String {
+    if elapsed.as_secs() < LAUNCH_STARTUP_SECS {
+        let dots = 1 + (elapsed.as_millis() / LAUNCH_DOTS_MS) % 3;
+        format!("正在启动{}", ".".repeat(dots as usize))
+    } else {
+        "运行中".to_owned()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
     Versions,
     Settings,
+    Integrity,
     Logs,
 }
 
@@ -81,28 +99,53 @@ enum UpdateMessage {
     Downloaded(Result<PathBuf, String>),
 }
 
+enum IntegrityState {
+    Unchecked,
+    Checking {
+        rx: Receiver<crate::gamecheck::CheckEvent>,
+        done: usize,
+        total: usize,
+        current: String,
+    },
+    Complete(crate::gamecheck::IntegrityReport),
+    Failed(String),
+}
+
+struct RunningGame {
+    child: Child,
+    pid: u32,
+    label: String,
+    started: Instant,
+}
+
 #[derive(Clone, Copy, Debug)]
 enum TableAction {
     Download { branch: usize, build: usize },
     Cancel { branch: usize, build: usize },
     Activate { branch: usize, build: usize },
+    Remove { branch: usize, build: usize },
 }
 
 pub struct VicApp {
+    packages: Vec<Package>,
     branches: Vec<Branch>,
     selected: usize,
     tab: Tab,
     active: Option<ActiveBuild>,
+    running_game: Option<RunningGame>,
     downloads: Vec<DownloadJob>,
     download_tx: Sender<DownloadMessage>,
     download_rx: Receiver<DownloadMessage>,
     update_state: UpdateState,
     update_rx: Option<Receiver<UpdateMessage>>,
+    next_catalog_refresh: f64,
     channel: Channel,
     settings_open: bool,
     settings_page: settings::Page,
     settings: Settings,
-    game_path: String,
+    integrity: IntegrityState,
+    integrity_mode: CheckMode,
+    remove_confirm: Option<(usize, usize)>,
     announcement_open: bool,
     announcement_seen: bool,
     announcement_text: String,
@@ -120,20 +163,25 @@ impl VicApp {
         let (download_tx, download_rx) = mpsc::channel();
 
         let mut app = Self {
+            packages: Vec::new(),
             branches: Vec::new(),
             selected: 0,
             tab: Tab::Versions,
             active: None,
+            running_game: None,
             downloads: Vec::new(),
             download_tx,
             download_rx,
             update_state: UpdateState::Idle,
             update_rx: None,
+            next_catalog_refresh: 0.0,
             channel,
             settings_open: false,
             settings_page: settings::Page::General,
             settings: Settings::default(),
-            game_path: String::new(),
+            integrity: IntegrityState::Unchecked,
+            integrity_mode: CheckMode::Quick,
+            remove_confirm: None,
             announcement_open: false,
             announcement_seen: false,
             announcement_text: String::new(),
@@ -209,6 +257,7 @@ impl VicApp {
 
         let progress = Arc::new(AtomicU8::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
+        let working_dir = PathBuf::from(self.settings.working_dir.trim());
         self.downloads.push(DownloadJob {
             branch,
             build,
@@ -226,7 +275,7 @@ impl VicApp {
             .name("vic-package-download".to_owned())
             .spawn(move || {
                 let mut last_percent = 255_u8;
-                let result = package.download(&cancel, &mut |fraction| {
+                let result = package.download(&working_dir, &cancel, &mut |fraction| {
                     let percent = (fraction * 100.0).round().clamp(0.0, 100.0) as u8;
                     if percent != last_percent {
                         last_percent = percent;
@@ -271,22 +320,304 @@ impl VicApp {
     }
 
     fn apply_catalogue(&mut self, packages: &[Package]) {
-        let old = self.active;
-        self.branches = crate::data::branches_from_packages(packages);
-        if self.selected >= self.branches.len() {
+        let old_selected = self
+            .branches
+            .get(self.selected)
+            .and_then(|branch| branch.builds.first())
+            .map(|build| build.package.id.clone());
+        let old_active = self.active.and_then(|active| {
+            let build = self.branches.get(active.branch)?.builds.get(active.build)?;
+            Some((build.package.id.clone(), build.package.version.clone()))
+        });
+        let old_values: Vec<(String, BTreeMap<String, String>)> = self
+            .branches
+            .iter()
+            .filter_map(|branch| {
+                let build = branch.builds.first()?;
+                Some((build.package.id.clone(), branch.launch.values.clone()))
+            })
+            .collect();
+
+        let mut branches = crate::data::branches_from_packages(
+            packages,
+            Path::new(self.settings.working_dir.trim()),
+        );
+
+        // Keep the user's parameter choices across the periodic catalogue
+        // refresh. New parameters always start from their manifest defaults.
+        for branch in &mut branches {
+            let Some(build) = branch.builds.first() else {
+                continue;
+            };
+            let Some((_, values)) = old_values.iter().find(|(id, _)| id == &build.package.id)
+            else {
+                continue;
+            };
+            for parameter in &branch.launch.manifest.parameters {
+                if let Some(value) = values.get(&parameter.id) {
+                    branch
+                        .launch
+                        .values
+                        .insert(parameter.id.clone(), value.clone());
+                }
+            }
+        }
+
+        self.branches = branches;
+        if self.branches.is_empty() {
             self.selected = 0;
-        }
-        if old
-            .and_then(|active| active.resolve(&self.branches))
-            .is_none()
-        {
             self.active = None;
+        } else {
+            if let Some(id) = old_selected {
+                if let Some(index) = self.branches.iter().position(|branch| {
+                    branch
+                        .builds
+                        .first()
+                        .map(|build| build.package.id == id)
+                        .unwrap_or(false)
+                }) {
+                    self.selected = index;
+                }
+            }
+            if self.selected >= self.branches.len() {
+                self.selected = 0;
+            }
+
+            self.active = old_active.and_then(|(id, version)| {
+                self.branches
+                    .iter()
+                    .enumerate()
+                    .find_map(|(branch_index, branch)| {
+                        branch
+                            .builds
+                            .iter()
+                            .position(|build| {
+                                build.package.id == id && build.package.version == version
+                            })
+                            .map(|build_index| ActiveBuild {
+                                branch: branch_index,
+                                build: build_index,
+                            })
+                    })
+            });
         }
+
         self.logs.push(
             LogLevel::Info,
             "CORE",
             format!("已加载 {} 个可用构建包", self.branches.len()),
         );
+    }
+
+    fn integrity_passed(&self) -> bool {
+        matches!(&self.integrity, IntegrityState::Complete(report) if report.passed)
+    }
+
+    fn start_integrity_check(&mut self, ctx: &egui::Context) {
+        if matches!(self.integrity, IntegrityState::Checking { .. }) {
+            return;
+        }
+        let game_dir = self.settings.game_dir.trim();
+        if game_dir.is_empty() {
+            self.integrity = IntegrityState::Unchecked;
+            self.settings_open = true;
+            self.settings_page = settings::Page::Game;
+            self.logs.push(
+                LogLevel::Warn,
+                "GAME",
+                "请先在“游戏设置”中选择 GTA VI 游戏目录",
+            );
+            ctx.request_repaint();
+            return;
+        }
+
+        match gamecheck::start_check(PathBuf::from(game_dir), self.integrity_mode) {
+            Ok(rx) => {
+                self.integrity = IntegrityState::Checking {
+                    rx,
+                    done: 0,
+                    total: gamecheck::Baseline::bundled()
+                        .map(|baseline| baseline.files.len())
+                        .unwrap_or(0),
+                    current: String::new(),
+                };
+                self.logs.push(
+                    LogLevel::Info,
+                    "GAME",
+                    format!(
+                        "开始{}：{}",
+                        self.integrity_mode.label(),
+                        self.settings.game_dir
+                    ),
+                );
+            }
+            Err(error) => {
+                self.integrity = IntegrityState::Failed(error.clone());
+                self.logs
+                    .push(LogLevel::Error, "GAME", format!("完整性检测失败：{error}"));
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    fn tick_integrity(&mut self, ctx: &egui::Context) {
+        let mut finished = None;
+        if let IntegrityState::Checking {
+            rx,
+            done,
+            total,
+            current,
+        } = &mut self.integrity
+        {
+            loop {
+                match rx.try_recv() {
+                    Ok(CheckEvent::Progress {
+                        done: d,
+                        total: t,
+                        current: path,
+                    }) => {
+                        *done = d;
+                        *total = t;
+                        *current = path;
+                    }
+                    Ok(CheckEvent::Finished(result)) => {
+                        finished = Some(result);
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        finished = Some(Err("检测线程意外结束".to_owned()));
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(result) = finished {
+            match result {
+                Ok(report) => {
+                    if report.passed {
+                        self.logs.push(
+                            LogLevel::Success,
+                            "GAME",
+                            format!(
+                                "{}通过：{} 个文件，参考版本 {}",
+                                report.mode.label(),
+                                report.rows.len(),
+                                report.version
+                            ),
+                        );
+                    } else {
+                        self.logs.push(
+                            LogLevel::Error,
+                            "GAME",
+                            format!(
+                                "{}未通过：{} 个不一致，{} 个缺失",
+                                report.mode.label(),
+                                report.different,
+                                report.missing
+                            ),
+                        );
+                    }
+                    self.integrity = IntegrityState::Complete(report);
+                }
+                Err(error) => {
+                    self.integrity = IntegrityState::Failed(error.clone());
+                    self.logs
+                        .push(LogLevel::Error, "GAME", format!("完整性检测失败：{error}"));
+                }
+            }
+            ctx.request_repaint();
+        } else if matches!(self.integrity, IntegrityState::Checking { .. }) {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
+    }
+
+    fn tick_game(&mut self, ctx: &egui::Context) {
+        let Some(running) = self.running_game.as_mut() else {
+            return;
+        };
+
+        let exit = match running.child.try_wait() {
+            Ok(Some(status)) => Ok(status),
+            Ok(None) => {
+                ctx.request_repaint_after(Duration::from_millis(200));
+                return;
+            }
+            Err(error) => Err(error),
+        };
+
+        let running = self.running_game.take().expect("running game");
+        match exit {
+            Ok(status) => {
+                let elapsed = running.started.elapsed().as_secs();
+                let detail = match status.code() {
+                    Some(code) => format!("退出码 {code}"),
+                    None => "已被终止".to_owned(),
+                };
+                let level = if status.success() {
+                    LogLevel::Success
+                } else {
+                    LogLevel::Warn
+                };
+                self.logs.push(
+                    level,
+                    "LAUNCH",
+                    format!(
+                        "{} 已退出（PID {}，运行 {} 秒，{}）",
+                        running.label, running.pid, elapsed, detail
+                    ),
+                );
+            }
+            Err(error) => {
+                self.logs.push(
+                    LogLevel::Error,
+                    "LAUNCH",
+                    format!("无法监听 Victory 进程：{error}"),
+                );
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    fn remove_build(&mut self, ctx: &egui::Context, branch: usize, build: usize) {
+        let Some(item) = self
+            .branches
+            .get(branch)
+            .and_then(|branch| branch.builds.get(build))
+            .cloned()
+        else {
+            return;
+        };
+        let dir = item
+            .package
+            .install_dir(Path::new(self.settings.working_dir.trim()));
+        let label = format!("{} {}", item.package.name, item.version);
+        if dir.exists() {
+            if let Err(error) = std::fs::remove_dir_all(&dir) {
+                self.logs.push(
+                    LogLevel::Error,
+                    "BUILD",
+                    format!("移除失败：{label} · {error}"),
+                );
+                ctx.request_repaint();
+                return;
+            }
+        }
+        if let Some(branch) = self.branches.get_mut(branch) {
+            if let Some(build) = branch.builds.get_mut(build) {
+                build.downloaded = false;
+            }
+        }
+        if self.active == Some(ActiveBuild { branch, build }) {
+            self.active = None;
+        }
+        self.logs.push(
+            LogLevel::Success,
+            "BUILD",
+            format!("已移除本地构建：{label}"),
+        );
+        ctx.request_repaint();
     }
 
     fn begin_update_check(&mut self, ctx: &egui::Context) {
@@ -299,6 +630,7 @@ impl VicApp {
             return;
         }
 
+        self.schedule_catalog_refresh(ctx, CATALOG_REFRESH_SECS);
         self.update_state = UpdateState::Checking;
         self.logs
             .push(LogLevel::Info, "UPDATE", "正在检查启动器更新…");
@@ -323,6 +655,39 @@ impl VicApp {
                 format!("无法启动更新检查：{error}"),
             );
         }
+    }
+
+    fn schedule_catalog_refresh(&mut self, ctx: &egui::Context, delay: f64) {
+        self.next_catalog_refresh = ctx.input(|input| input.time) + delay;
+        ctx.request_repaint_after(Duration::from_secs_f64(delay.max(0.1)));
+    }
+
+    fn tick_catalog_refresh(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|input| input.time);
+        if self.next_catalog_refresh <= 0.0 {
+            self.schedule_catalog_refresh(ctx, CATALOG_REFRESH_SECS);
+            return;
+        }
+        if now < self.next_catalog_refresh {
+            let wait = self.next_catalog_refresh - now;
+            ctx.request_repaint_after(Duration::from_secs_f64(wait.max(0.1)));
+            return;
+        }
+
+        let busy = self.update_rx.is_some()
+            || !self.downloads.is_empty()
+            || self.running_game.is_some()
+            || self.remove_confirm.is_some()
+            || matches!(
+                self.update_state,
+                UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Installing
+            );
+        if busy {
+            self.schedule_catalog_refresh(ctx, CATALOG_RETRY_SECS);
+            return;
+        }
+
+        self.begin_update_check(ctx);
     }
 
     fn tick_update(&mut self, ctx: &egui::Context) {
@@ -354,7 +719,10 @@ impl VicApp {
                             channel,
                         } = result;
                         self.channel = channel;
-                        self.apply_catalogue(&packages);
+                        if !matches!(&outcome, CheckOutcome::NoRelease) {
+                            self.packages = packages.clone();
+                            self.apply_catalogue(&packages);
+                        }
                         match outcome {
                             CheckOutcome::NoRelease => {
                                 self.update_state = UpdateState::Idle;
@@ -934,8 +1302,22 @@ impl VicApp {
         if widgets::tab(ui, settings_rect, "参数设置", self.tab == Tab::Settings).clicked() {
             tab_request = Some(Tab::Settings);
         }
-        let logs_rect = Rect::from_min_size(
+        let integrity_rect = Rect::from_min_size(
             Pos2::new(settings_rect.right() + 30.0, rect.top() + 126.0),
+            Vec2::new(118.0, 46.0),
+        );
+        if widgets::tab(
+            ui,
+            integrity_rect,
+            "游戏完整性检测",
+            self.tab == Tab::Integrity,
+        )
+        .clicked()
+        {
+            tab_request = Some(Tab::Integrity);
+        }
+        let logs_rect = Rect::from_min_size(
+            Pos2::new(integrity_rect.right() + 30.0, rect.top() + 126.0),
             Vec2::new(46.0, 46.0),
         );
         if widgets::tab(ui, logs_rect, "日志", self.tab == Tab::Logs).clicked() {
@@ -952,6 +1334,7 @@ impl VicApp {
         match self.tab {
             Tab::Versions => self.versions_tab(ui, content),
             Tab::Settings => self.settings_tab(ui, content),
+            Tab::Integrity => self.integrity_tab(ui, content),
             Tab::Logs => self.logs_tab(ui, content),
         }
     }
@@ -1170,7 +1553,11 @@ impl VicApp {
 
                     let button_rect = Rect::from_center_size(
                         Pos2::new(columns.action_center, row_rect.center().y),
-                        Vec2::new(82.0, 29.0),
+                        Vec2::new(72.0, 29.0),
+                    );
+                    let remove_rect = Rect::from_center_size(
+                        Pos2::new(columns.remove_center, row_rect.center().y),
+                        Vec2::new(58.0, 29.0),
                     );
                     if is_active {
                         paint_active_chip(ui.painter(), button_rect);
@@ -1221,6 +1608,21 @@ impl VicApp {
                         }
                     }
 
+                    let remove = widgets::table_action(
+                        ui,
+                        remove_rect,
+                        Id::new(("vic-build-remove", selected, index)),
+                        ActionVariant::Remove,
+                        !is_downloading,
+                        "移除",
+                    );
+                    if remove.clicked() {
+                        action = Some(TableAction::Remove {
+                            branch: selected,
+                            build: index,
+                        });
+                    }
+
                     if is_active {
                         ui.painter().rect_stroke(
                             row_rect.shrink(0.5),
@@ -1246,6 +1648,9 @@ impl VicApp {
             Some(TableAction::Cancel { branch, build }) => {
                 self.cancel_download(&ui.ctx().clone(), branch, build);
             }
+            Some(TableAction::Remove { branch, build }) => {
+                self.remove_confirm = Some((branch, build));
+            }
             None => {}
         }
     }
@@ -1260,21 +1665,20 @@ impl VicApp {
             Pos2::new(rect.left(), rect.top() + 18.0),
             Align2::LEFT_CENTER,
             "启动参数",
-            theme::strong(12.0),
+            theme::strong(15.0),
             theme::text_soft(),
         );
         painter.text(
             Pos2::new(rect.right(), rect.top() + 18.0),
             Align2::RIGHT_CENTER,
             "参数会随启动命令传给 Victory",
-            theme::regular(9.0),
+            theme::regular(10.5),
             theme::text_faint(),
         );
 
         let selected = self.selected;
         let manifest = self.branches[selected].launch.manifest.clone();
         let mut values = self.branches[selected].launch.values.clone();
-        let mut game_path = self.game_path.clone();
 
         let body = Rect::from_min_max(
             Pos2::new(rect.left(), rect.top() + 40.0),
@@ -1293,130 +1697,205 @@ impl VicApp {
                 ui.set_width(body.width());
                 ui.spacing_mut().item_spacing = Vec2::new(8.0, 12.0);
                 ui.add_space(4.0);
-
                 ui.label(
-                    egui::RichText::new("游戏程序")
-                        .font(theme::strong(10.5))
-                        .color(theme::text_soft()),
+                    egui::RichText::new("游戏目录与完整性检测请在“设置 → 游戏设置”中配置。")
+                        .font(theme::regular(10.0))
+                        .color(theme::text_faint()),
                 );
-                ui.add_sized(
-                    Vec2::new(body.width().min(640.0), 30.0),
-                    egui::TextEdit::singleline(&mut game_path)
-                        .hint_text(format!("选择或输入 {}", manifest.game.file_name))
-                        .font(theme::regular(10.5)),
-                );
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{} · 需要选择包含 {} 的游戏目录中的可执行文件",
-                        manifest.game.label, manifest.game.file_name
-                    ))
-                    .font(theme::regular(8.5))
-                    .color(theme::text_faint()),
-                );
-
-                ui.add_space(4.0);
                 ui.separator();
                 ui.add_space(4.0);
 
                 if manifest.parameters.is_empty() {
                     ui.label(
                         egui::RichText::new("此构建没有可调节的启动参数。")
-                            .font(theme::regular(9.5))
+                            .font(theme::regular(11.0))
                             .color(theme::text_muted()),
                     );
                 }
 
                 for parameter in &manifest.parameters {
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let row_w = ui.available_width();
+                        let control_w = PARAM_CONTROL_W.min((row_w - 190.0).max(160.0));
+                        let label_w = (row_w - control_w - PARAM_GAP).max(120.0);
+
                         ui.allocate_ui_with_layout(
-                            Vec2::new(250.0, 42.0),
+                            Vec2::new(label_w, 58.0),
                             egui::Layout::top_down(egui::Align::Min),
                             |ui| {
+                                ui.set_min_width(label_w);
                                 ui.label(
                                     egui::RichText::new(&parameter.label)
-                                        .font(theme::strong(10.0))
+                                        .font(theme::strong(12.5))
                                         .color(theme::text_soft()),
                                 );
+                                ui.add_space(2.0);
                                 ui.label(
                                     egui::RichText::new(&parameter.help)
-                                        .font(theme::regular(8.3))
+                                        .font(theme::regular(10.0))
                                         .color(theme::text_faint()),
                                 );
                             },
                         );
 
+                        ui.add_space(PARAM_GAP);
                         ui.allocate_ui_with_layout(
-                            Vec2::new(body.width() - 270.0, 42.0),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| match &parameter.control {
-                                packages::ParamControl::Select { default, choices } => {
-                                    let current = values
-                                        .get(&parameter.id)
-                                        .cloned()
-                                        .unwrap_or_else(|| default.clone());
-                                    let current_label = choices
-                                        .iter()
-                                        .find(|choice| choice.value == current)
-                                        .map(|choice| choice.label.as_str())
-                                        .unwrap_or(current.as_str());
-                                    egui::ComboBox::from_id_salt((
-                                        "vic-param",
-                                        selected,
-                                        parameter.id.as_str(),
-                                    ))
-                                    .selected_text(
-                                        egui::RichText::new(current_label)
-                                            .font(theme::regular(10.0))
-                                            .color(theme::text()),
-                                    )
-                                    .width(230.0)
-                                    .show_ui(ui, |ui| {
-                                        for choice in choices {
-                                            let selected_choice = choice.value == current;
-                                            if ui
-                                                .selectable_label(
-                                                    selected_choice,
-                                                    egui::RichText::new(&choice.label)
-                                                        .font(theme::regular(10.0)),
-                                                )
-                                                .clicked()
-                                            {
-                                                values.insert(
-                                                    parameter.id.clone(),
-                                                    choice.value.clone(),
-                                                );
-                                            }
-                                        }
-                                    });
-                                }
-                                packages::ParamControl::Toggle { default } => {
-                                    let mut on = values
-                                        .get(&parameter.id)
-                                        .map(|value| value == "true")
-                                        .unwrap_or(*default);
-                                    if ui.add(egui::Checkbox::new(&mut on, "启用")).changed() {
-                                        values.insert(parameter.id.clone(), on.to_string());
-                                    }
-                                }
-                                packages::ParamControl::Number {
-                                    default,
-                                    min,
-                                    max,
-                                    step,
-                                } => {
-                                    let mut number = values
-                                        .get(&parameter.id)
-                                        .and_then(|value| value.parse::<i64>().ok())
-                                        .unwrap_or(*default);
-                                    if ui
-                                        .add(
-                                            egui::DragValue::new(&mut number)
-                                                .range(*min..=*max)
-                                                .speed(*step as f64),
+                            Vec2::new(control_w, 58.0),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().interact_size.y = 32.0;
+                                match &parameter.control {
+                                    packages::ParamControl::Select { default, choices } => {
+                                        let current = values
+                                            .get(&parameter.id)
+                                            .cloned()
+                                            .unwrap_or_else(|| default.clone());
+                                        let current_label = choices
+                                            .iter()
+                                            .find(|choice| choice.value == current)
+                                            .map(|choice| choice.label.as_str())
+                                            .unwrap_or(current.as_str());
+                                        egui::ComboBox::from_id_salt((
+                                            "vic-param",
+                                            selected,
+                                            parameter.id.as_str(),
+                                        ))
+                                        .selected_text(
+                                            egui::RichText::new(current_label)
+                                                .font(theme::regular(11.5))
+                                                .color(theme::text()),
                                         )
-                                        .changed()
-                                    {
-                                        values.insert(parameter.id.clone(), number.to_string());
+                                        .width(control_w)
+                                        .show_ui(
+                                            ui,
+                                            |ui| {
+                                                for choice in choices {
+                                                    let selected_choice = choice.value == current;
+                                                    if ui
+                                                        .selectable_label(
+                                                            selected_choice,
+                                                            egui::RichText::new(&choice.label)
+                                                                .font(theme::regular(11.0)),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        values.insert(
+                                                            parameter.id.clone(),
+                                                            choice.value.clone(),
+                                                        );
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    }
+                                    packages::ParamControl::Toggle { default } => {
+                                        let mut on = values
+                                            .get(&parameter.id)
+                                            .map(|value| value == "true")
+                                            .unwrap_or(*default);
+                                        let label = if on { "已启用" } else { "已关闭" };
+                                        let color = if on {
+                                            theme::accent()
+                                        } else {
+                                            theme::text_muted()
+                                        };
+                                        let response = ui.add_sized(
+                                            Vec2::new(control_w, 34.0),
+                                            egui::Button::new(
+                                                egui::RichText::new(label)
+                                                    .font(theme::regular(11.5))
+                                                    .color(color),
+                                            )
+                                            .fill(if on {
+                                                theme::accent_dim()
+                                            } else {
+                                                theme::surface()
+                                            })
+                                            .stroke(Stroke::new(
+                                                1.0,
+                                                if on {
+                                                    theme::accent_line()
+                                                } else {
+                                                    theme::border()
+                                                },
+                                            ))
+                                            .corner_radius(6.0),
+                                        );
+                                        if response.clicked() {
+                                            on = !on;
+                                            values.insert(parameter.id.clone(), on.to_string());
+                                        }
+                                    }
+                                    packages::ParamControl::Number {
+                                        default,
+                                        min,
+                                        max,
+                                        step,
+                                    } => {
+                                        let mut number = values
+                                            .get(&parameter.id)
+                                            .and_then(|value| value.parse::<i64>().ok())
+                                            .unwrap_or(*default);
+                                        let changed = ui
+                                            .scope(|ui| {
+                                                ui.style_mut().text_styles.insert(
+                                                    egui::TextStyle::Body,
+                                                    theme::regular(11.5),
+                                                );
+                                                ui.style_mut().text_styles.insert(
+                                                    egui::TextStyle::Button,
+                                                    theme::regular(11.5),
+                                                );
+                                                ui.add_sized(
+                                                    Vec2::new(control_w, 34.0),
+                                                    egui::DragValue::new(&mut number)
+                                                        .range(*min..=*max)
+                                                        .speed(*step as f64),
+                                                )
+                                                .changed()
+                                            })
+                                            .inner;
+                                        if changed {
+                                            values.insert(parameter.id.clone(), number.to_string());
+                                        }
+                                    }
+                                    packages::ParamControl::Decimal {
+                                        default,
+                                        min,
+                                        max,
+                                        step,
+                                    } => {
+                                        let mut number = values
+                                            .get(&parameter.id)
+                                            .and_then(|value| value.parse::<f64>().ok())
+                                            .unwrap_or(*default);
+                                        let changed = ui
+                                            .scope(|ui| {
+                                                ui.style_mut().text_styles.insert(
+                                                    egui::TextStyle::Body,
+                                                    theme::regular(11.5),
+                                                );
+                                                ui.style_mut().text_styles.insert(
+                                                    egui::TextStyle::Button,
+                                                    theme::regular(11.5),
+                                                );
+                                                ui.add_sized(
+                                                    Vec2::new(control_w, 34.0),
+                                                    egui::DragValue::new(&mut number)
+                                                        .range(*min..=*max)
+                                                        .speed(*step)
+                                                        .max_decimals(2),
+                                                )
+                                                .changed()
+                                            })
+                                            .inner;
+                                        if changed {
+                                            values.insert(
+                                                parameter.id.clone(),
+                                                format!("{number:.2}"),
+                                            );
+                                        }
                                     }
                                 }
                             },
@@ -1429,7 +1908,7 @@ impl VicApp {
                     for note in &manifest.notes {
                         ui.label(
                             egui::RichText::new(format!("· {note}"))
-                                .font(theme::regular(8.5))
+                                .font(theme::regular(9.8))
                                 .color(theme::text_faint()),
                         );
                     }
@@ -1438,7 +1917,469 @@ impl VicApp {
             });
 
         self.branches[selected].launch.values = values;
-        self.game_path = game_path;
+    }
+
+    fn integrity_tab(&mut self, ui: &mut Ui, rect: Rect) {
+        if rect.height() < 80.0 {
+            return;
+        }
+        let painter = ui.painter().with_clip_rect(rect);
+        let title = painter.text(
+            Pos2::new(rect.left(), rect.top() + 18.0),
+            Align2::LEFT_CENTER,
+            "游戏完整性检测",
+            theme::strong(12.0),
+            theme::text_soft(),
+        );
+        painter.text(
+            Pos2::new(title.right() + 10.0, rect.top() + 18.0),
+            Align2::LEFT_CENTER,
+            format!(
+                "参考版本 {} · {}",
+                gamecheck::Baseline::bundled()
+                    .map(|b| b.version)
+                    .unwrap_or_else(|_| "unknown".to_owned()),
+                self.integrity_mode.label()
+            ),
+            theme::regular(8.5),
+            theme::text_faint(),
+        );
+
+        let mode_enabled = !matches!(self.integrity, IntegrityState::Checking { .. });
+        let quick_rect = Rect::from_min_size(
+            Pos2::new(rect.right() - 92.0 - 8.0 - 70.0, rect.top() + 5.0),
+            Vec2::new(70.0, 28.0),
+        );
+        let full_rect = quick_rect.translate(Vec2::new(-74.0, 0.0));
+        for (mode, label, mode_rect) in [
+            (CheckMode::Full, "完整校验", full_rect),
+            (CheckMode::Quick, "极速检测", quick_rect),
+        ] {
+            let response = ui.interact(
+                mode_rect,
+                Id::new(("vic-integrity-mode", mode.label())),
+                Sense::click(),
+            );
+            let selected = self.integrity_mode == mode;
+            if mode_enabled && response.clicked() && !selected {
+                self.integrity_mode = mode;
+                self.integrity = IntegrityState::Unchecked;
+            }
+            let hovered = mode_enabled && response.hovered();
+            if hovered {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            painter.rect_filled(
+                mode_rect,
+                5.0,
+                if selected {
+                    theme::accent_dim()
+                } else if hovered {
+                    theme::surface_hover()
+                } else {
+                    theme::surface()
+                },
+            );
+            painter.rect_stroke(
+                mode_rect,
+                5.0,
+                Stroke::new(
+                    1.0,
+                    if selected {
+                        theme::accent_line()
+                    } else {
+                        theme::border_soft()
+                    },
+                ),
+                StrokeKind::Inside,
+            );
+            painter.text(
+                mode_rect.center(),
+                Align2::CENTER_CENTER,
+                label,
+                if selected {
+                    theme::strong(8.8)
+                } else {
+                    theme::regular(8.8)
+                },
+                if !mode_enabled {
+                    theme::text_faint()
+                } else if selected {
+                    theme::accent()
+                } else {
+                    theme::text_muted()
+                },
+            );
+            if mode_enabled {
+                response.on_hover_text(mode.description());
+            }
+        }
+
+        let action_label = match &self.integrity {
+            IntegrityState::Complete(_) | IntegrityState::Failed(_) => "重新检测",
+            IntegrityState::Checking { .. } => "检测中…",
+            IntegrityState::Unchecked => "开始检测",
+        };
+        let action_rect = Rect::from_min_size(
+            Pos2::new(rect.right() - 92.0, rect.top() + 5.0),
+            Vec2::new(92.0, 28.0),
+        );
+        let action = ui.interact(action_rect, Id::new("vic-integrity-action"), Sense::click());
+        let enabled = !matches!(self.integrity, IntegrityState::Checking { .. });
+        if enabled {
+            if action.hovered() {
+                painter.rect_filled(action_rect, 5.0, theme::accent_dim());
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            painter.rect_stroke(
+                action_rect,
+                5.0,
+                Stroke::new(1.0, theme::accent_line()),
+                StrokeKind::Inside,
+            );
+            painter.text(
+                action_rect.center(),
+                Align2::CENTER_CENTER,
+                action_label,
+                theme::strong(9.5),
+                theme::accent(),
+            );
+        } else {
+            painter.rect_stroke(
+                action_rect,
+                5.0,
+                Stroke::new(1.0, theme::border_soft()),
+                StrokeKind::Inside,
+            );
+            painter.text(
+                action_rect.center(),
+                Align2::CENTER_CENTER,
+                action_label,
+                theme::regular(9.0),
+                theme::text_faint(),
+            );
+        }
+        let should_check = enabled && action.clicked();
+
+        let dir_text = if self.settings.game_dir.trim().is_empty() {
+            "尚未设置游戏目录".to_owned()
+        } else {
+            self.settings.game_dir.clone()
+        };
+        painter.text(
+            Pos2::new(rect.left(), rect.top() + 46.0),
+            Align2::LEFT_CENTER,
+            dir_text,
+            theme::mono(8.7),
+            theme::text_muted(),
+        );
+
+        match &self.integrity {
+            IntegrityState::Unchecked => {
+                painter.text(
+                    rect.center() - Vec2::new(0.0, 18.0),
+                    Align2::CENTER_CENTER,
+                    "尚未检测游戏文件",
+                    theme::strong(13.0),
+                    theme::text_soft(),
+                );
+                painter.text(
+                    rect.center() + Vec2::new(0.0, 8.0),
+                    Align2::CENTER_CENTER,
+                    "极速检测会完整校验关键文件，并按 256 MB 间隔抽样 data/pack 大文件；不会修改游戏。",
+                    theme::regular(9.0),
+                    theme::text_muted(),
+                );
+            }
+            IntegrityState::Checking {
+                done,
+                total,
+                current,
+                ..
+            } => {
+                painter.text(
+                    Pos2::new(rect.left(), rect.top() + 88.0),
+                    Align2::LEFT_CENTER,
+                    format!("正在校验 {done}/{total} · {current}"),
+                    theme::regular(9.5),
+                    theme::text_soft(),
+                );
+                let track = Rect::from_min_size(
+                    Pos2::new(rect.left(), rect.top() + 108.0),
+                    Vec2::new(rect.width(), 6.0),
+                );
+                painter.rect_filled(track, 3.0, theme::surface());
+                let fraction = if *total == 0 {
+                    0.0
+                } else {
+                    *done as f32 / *total as f32
+                };
+                let fill = Rect::from_min_size(
+                    track.min,
+                    Vec2::new(track.width() * fraction.clamp(0.0, 1.0), track.height()),
+                );
+                painter.rect_filled(fill, 3.0, theme::accent());
+            }
+            IntegrityState::Failed(error) => {
+                painter.text(
+                    Pos2::new(rect.left(), rect.top() + 88.0),
+                    Align2::LEFT_CENTER,
+                    "检测失败",
+                    theme::strong(11.0),
+                    theme::close_hover(),
+                );
+                painter.text(
+                    Pos2::new(rect.left(), rect.top() + 110.0),
+                    Align2::LEFT_CENTER,
+                    error,
+                    theme::regular(9.0),
+                    theme::text_muted(),
+                );
+            }
+            IntegrityState::Complete(report) => {
+                self.draw_integrity_report(&painter, ui, rect, report);
+            }
+        }
+
+        if should_check {
+            self.start_integrity_check(&ui.ctx().clone());
+        }
+    }
+
+    fn draw_integrity_report(
+        &self,
+        painter: &egui::Painter,
+        ui: &mut Ui,
+        rect: Rect,
+        report: &IntegrityReport,
+    ) {
+        let summary_rect = Rect::from_min_size(
+            Pos2::new(rect.left(), rect.top() + 68.0),
+            Vec2::new(rect.width(), 54.0),
+        );
+        let color = if report.passed {
+            theme::success()
+        } else {
+            theme::close_hover()
+        };
+        painter.rect_filled(summary_rect, 7.0, theme::surface());
+        painter.rect_stroke(
+            summary_rect,
+            7.0,
+            Stroke::new(1.0, theme::border_soft()),
+            StrokeKind::Inside,
+        );
+        painter.circle_filled(
+            Pos2::new(summary_rect.left() + 18.0, summary_rect.center().y),
+            3.0,
+            color,
+        );
+        painter.text(
+            Pos2::new(summary_rect.left() + 30.0, summary_rect.top() + 21.0),
+            Align2::LEFT_CENTER,
+            if report.passed {
+                format!("{}通过", report.mode.label())
+            } else {
+                format!("{}未通过", report.mode.label())
+            },
+            theme::strong(11.0),
+            color,
+        );
+        painter.text(
+            Pos2::new(summary_rect.left() + 30.0, summary_rect.top() + 38.0),
+            Align2::LEFT_CENTER,
+            format!(
+                "{} · 不一致 {} · 缺失 {} · 多余 {}（警告）",
+                report.summary(),
+                report.different,
+                report.missing,
+                report.extra
+            ),
+            theme::regular(8.5),
+            theme::text_muted(),
+        );
+
+        let header_y = summary_rect.bottom() + 20.0;
+        painter.text(
+            Pos2::new(rect.left() + 8.0, header_y),
+            Align2::LEFT_CENTER,
+            "文件",
+            theme::regular(8.3),
+            theme::text_faint(),
+        );
+        painter.text(
+            Pos2::new(rect.right() - 190.0, header_y),
+            Align2::LEFT_CENTER,
+            "大小",
+            theme::regular(8.3),
+            theme::text_faint(),
+        );
+        painter.text(
+            Pos2::new(rect.right() - 60.0, header_y),
+            Align2::LEFT_CENTER,
+            "状态",
+            theme::regular(8.3),
+            theme::text_faint(),
+        );
+
+        let list_rect = Rect::from_min_max(
+            Pos2::new(rect.left(), header_y + 12.0),
+            Pos2::new(rect.right(), rect.bottom()),
+        );
+        if list_rect.height() < 20.0 {
+            return;
+        }
+        let mut list_ui = ui.new_child(
+            UiBuilder::new()
+                .max_rect(list_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        egui::ScrollArea::vertical()
+            .id_salt("vic-integrity-list")
+            .auto_shrink([false, false])
+            .show(&mut list_ui, |ui| {
+                ui.set_width(list_rect.width());
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for row in &report.rows {
+                    let (row_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(list_rect.width(), 27.0), Sense::hover());
+                    let (label, color) = match row.result {
+                        gamecheck::RowResult::Ok => ("正常", theme::success()),
+                        gamecheck::RowResult::Different => ("不一致", theme::close_hover()),
+                        gamecheck::RowResult::Missing => ("缺失", theme::close_hover()),
+                        gamecheck::RowResult::Extra => ("多余", theme::text_faint()),
+                    };
+                    ui.painter().text(
+                        Pos2::new(row_rect.left() + 8.0, row_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        &row.path,
+                        theme::mono(8.7),
+                        if color == theme::close_hover() {
+                            theme::text_soft()
+                        } else {
+                            theme::text_muted()
+                        },
+                    );
+                    ui.painter().text(
+                        Pos2::new(row_rect.right() - 190.0, row_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        row.actual_size
+                            .map(gamecheck::format_bytes)
+                            .unwrap_or_else(|| "—".to_owned()),
+                        theme::mono(8.4),
+                        theme::text_muted(),
+                    );
+                    ui.painter().text(
+                        Pos2::new(row_rect.right() - 60.0, row_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        label,
+                        theme::regular(8.8),
+                        color,
+                    );
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(row_rect.left(), row_rect.bottom() - 0.5),
+                            Pos2::new(row_rect.right(), row_rect.bottom() - 0.5),
+                        ],
+                        Stroke::new(1.0, theme::tint(theme::border_soft(), 130)),
+                    );
+                }
+            });
+    }
+
+    fn remove_modal(&mut self, ctx: &egui::Context) {
+        let Some((branch, build)) = self.remove_confirm else {
+            return;
+        };
+        let Some(item) = self
+            .branches
+            .get(branch)
+            .and_then(|branch| branch.builds.get(build))
+        else {
+            self.remove_confirm = None;
+            return;
+        };
+        let label = format!(
+            "{} / {}  {}",
+            item.package.name, item.version, item.package.owner
+        );
+        let mut confirmed = false;
+        let mut canceled = false;
+        let modal_rect =
+            Rect::from_center_size(ctx.content_rect().center(), Vec2::new(390.0, 190.0));
+        egui::Area::new(Id::new("vic-remove-confirm-area"))
+            .fixed_pos(modal_rect.min)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                let painter = ui.painter();
+                painter.rect_filled(modal_rect, 10.0, theme::surface());
+                painter.rect_stroke(
+                    modal_rect,
+                    10.0,
+                    Stroke::new(1.0, theme::border()),
+                    StrokeKind::Inside,
+                );
+                painter.text(
+                    Pos2::new(modal_rect.left() + 22.0, modal_rect.top() + 32.0),
+                    Align2::LEFT_CENTER,
+                    "移除本地构建？",
+                    theme::strong(15.0),
+                    theme::text(),
+                );
+                painter.text(
+                    Pos2::new(modal_rect.left() + 22.0, modal_rect.top() + 62.0),
+                    Align2::LEFT_CENTER,
+                    "将删除已下载的构建文件及激活状态。",
+                    theme::regular(9.3),
+                    theme::text_muted(),
+                );
+                painter.text(
+                    Pos2::new(modal_rect.left() + 22.0, modal_rect.top() + 84.0),
+                    Align2::LEFT_CENTER,
+                    label,
+                    theme::mono(8.8),
+                    theme::text_soft(),
+                );
+                let cancel_rect = Rect::from_min_size(
+                    Pos2::new(modal_rect.right() - 196.0, modal_rect.bottom() - 48.0),
+                    Vec2::new(78.0, 30.0),
+                );
+                let confirm_rect = Rect::from_min_size(
+                    Pos2::new(modal_rect.right() - 106.0, modal_rect.bottom() - 48.0),
+                    Vec2::new(84.0, 30.0),
+                );
+                let cancel = ui.interact(cancel_rect, Id::new("vic-remove-cancel"), Sense::click());
+                if cancel.clicked() {
+                    canceled = true;
+                }
+                painter.text(
+                    cancel_rect.center(),
+                    Align2::CENTER_CENTER,
+                    "取消",
+                    theme::regular(9.5),
+                    theme::text_soft(),
+                );
+                let confirm =
+                    ui.interact(confirm_rect, Id::new("vic-remove-confirm"), Sense::click());
+                if confirm.clicked() {
+                    confirmed = true;
+                }
+                painter.rect_filled(confirm_rect, 5.0, theme::accent());
+                painter.text(
+                    confirm_rect.center(),
+                    Align2::CENTER_CENTER,
+                    "确认移除",
+                    theme::strong(9.5),
+                    Color32::WHITE,
+                );
+            });
+
+        if confirmed {
+            self.remove_confirm = None;
+            self.remove_build(ctx, branch, build);
+        } else if canceled {
+            self.remove_confirm = None;
+        }
     }
 
     fn logs_tab(&mut self, ui: &mut Ui, rect: Rect) {
@@ -1804,9 +2745,11 @@ impl VicApp {
             Vec2::new(launch_w, 44.0),
         );
 
+        let checklist_right = launch_rect.left() - 24.0;
+        let checklist_left = checklist_right - 190.0;
         let clip = Rect::from_min_max(
             Pos2::new(rect.left() + 24.0, rect.top()),
-            Pos2::new(launch_rect.left() - 28.0, rect.bottom()),
+            Pos2::new(checklist_left - 20.0, rect.bottom()),
         );
         let text_painter = painter.with_clip_rect(clip);
         let left = rect.left() + 24.0;
@@ -1852,10 +2795,13 @@ impl VicApp {
             );
 
             let args = branch.launch.args_line();
-            let game = if self.game_path.trim().is_empty() {
+            let game = if self.settings.game_dir.trim().is_empty() {
                 format!("<{}>", branch.launch.manifest.game.file_name)
             } else {
-                self.game_path.trim().to_owned()
+                Path::new(self.settings.game_dir.trim())
+                    .join(&branch.launch.manifest.game.file_name)
+                    .display()
+                    .to_string()
             };
             let command = if args.is_empty() {
                 format!("victory.exe \"{game}\"")
@@ -1901,14 +2847,47 @@ impl VicApp {
             );
         }
 
-        let launch_enabled = self.active.is_some();
-        let launch = widgets::launch_button(ui, launch_rect, launch_enabled);
+        let integrity_ok = self.integrity_passed();
+        let active_ok = self.active.is_some();
+        let game_ok = !self.settings.game_dir.trim().is_empty();
+        let game_running = self.running_game.is_some();
+        let launch_enabled = integrity_ok && active_ok && game_ok && !game_running;
+
+        text_painter.text(
+            Pos2::new(checklist_left, rect.top() + 20.0),
+            Align2::LEFT_CENTER,
+            "启动条件",
+            theme::regular(8.0),
+            theme::text_faint(),
+        );
+        draw_check_item(
+            ui,
+            Pos2::new(checklist_left, rect.top() + 41.0),
+            "检测游戏完整性",
+            integrity_ok,
+        );
+        draw_check_item(
+            ui,
+            Pos2::new(checklist_left, rect.top() + 64.0),
+            "激活一个分支",
+            active_ok,
+        );
+
+        let launch_running = self
+            .running_game
+            .as_ref()
+            .map(|running| launch_status(running.started.elapsed()));
+        let launch =
+            widgets::launch_button(ui, launch_rect, launch_enabled, launch_running.as_deref());
         if launch.clicked() {
             self.launch_active(&ui.ctx().clone());
         }
     }
 
     fn launch_active(&mut self, ctx: &egui::Context) {
+        if self.running_game.is_some() {
+            return;
+        }
         let Some(active) = self.active else {
             return;
         };
@@ -1918,34 +2897,44 @@ impl VicApp {
             return;
         };
 
-        let game = self.game_path.trim();
-        if game.is_empty() {
-            self.logs.push(
-                LogLevel::Warn,
-                "LAUNCH",
-                format!(
-                    "请先在“参数设置”中选择游戏程序 {}",
-                    branch.launch.manifest.game.file_name
-                ),
-            );
-            self.tab = Tab::Settings;
+        if !self.integrity_passed() {
+            self.logs
+                .push(LogLevel::Warn, "LAUNCH", "启动前请先完成游戏完整性检测");
+            self.tab = Tab::Integrity;
             ctx.request_repaint();
             return;
         }
-        let game_path = PathBuf::from(game);
+
+        let game_dir = self.settings.game_dir.trim();
+        if game_dir.is_empty() {
+            self.logs.push(
+                LogLevel::Warn,
+                "LAUNCH",
+                "请先在“设置 → 游戏设置”中选择游戏目录",
+            );
+            self.settings_open = true;
+            self.settings_page = settings::Page::Game;
+            ctx.request_repaint();
+            return;
+        }
+        let game_path = Path::new(game_dir).join(&branch.launch.manifest.game.file_name);
         if !game_path.is_file() {
             self.logs.push(
                 LogLevel::Error,
                 "LAUNCH",
                 format!("游戏程序不存在：{}", game_path.display()),
             );
-            self.tab = Tab::Settings;
+            self.settings_open = true;
+            self.settings_page = settings::Page::Game;
+            ctx.request_repaint();
             return;
         }
 
         let package = build.package.clone();
         let values = branch.launch.values.clone();
-        let (executable, args) = match packages::launch(&package, &game_path, &values) {
+        let working_dir = PathBuf::from(self.settings.working_dir.trim());
+        let (executable, args) = match packages::launch(&package, &working_dir, &game_path, &values)
+        {
             Ok(launch) => launch,
             Err(error) => {
                 self.logs
@@ -1965,18 +2954,20 @@ impl VicApp {
             command.creation_flags(0x0800_0000);
         }
 
+        let label = format!("{}/{} {}", branch.owner, branch.name, build.version);
         match command.spawn() {
             Ok(child) => {
+                let pid = child.id();
+                self.running_game = Some(RunningGame {
+                    child,
+                    pid,
+                    label: label.clone(),
+                    started: Instant::now(),
+                });
                 self.logs.push(
                     LogLevel::Success,
                     "LAUNCH",
-                    format!(
-                        "已启动 {}/{} {} · PID {}",
-                        branch.owner,
-                        branch.name,
-                        build.version,
-                        child.id()
-                    ),
+                    format!("已启动 {label} · PID {pid}"),
                 );
             }
             Err(error) => {
@@ -1995,6 +2986,9 @@ impl eframe::App for VicApp {
         let ctx = ui.ctx().clone();
         self.tick_downloads(&ctx);
         self.tick_update(&ctx);
+        self.tick_catalog_refresh(&ctx);
+        self.tick_integrity(&ctx);
+        self.tick_game(&ctx);
 
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, theme::bg());
@@ -2051,6 +3045,7 @@ impl eframe::App for VicApp {
             StrokeKind::Inside,
         );
 
+        let settings_before = self.settings.clone();
         settings::show(
             &ctx,
             &mut self.settings_open,
@@ -2059,6 +3054,15 @@ impl eframe::App for VicApp {
             update::CURRENT_VERSION,
             &mut self.settings_page,
         );
+        if self.settings.game_dir != settings_before.game_dir {
+            self.integrity = IntegrityState::Unchecked;
+        }
+        if self.settings.working_dir != settings_before.working_dir {
+            self.integrity = IntegrityState::Unchecked;
+            let packages = self.packages.clone();
+            self.apply_catalogue(&packages);
+        }
+        self.remove_modal(&ctx);
         crate::announcement::show(&ctx, &mut self.announcement_open, &self.announcement_text);
     }
 }
@@ -2076,6 +3080,7 @@ struct TableColumns {
     size: f32,
     status: f32,
     action_center: f32,
+    remove_center: f32,
 }
 
 impl TableColumns {
@@ -2086,7 +3091,8 @@ impl TableColumns {
             date: name + 138.0,
             size: name + 294.0,
             status: name + 384.0,
-            action_center: rect.right() - 14.0 - 41.0,
+            remove_center: rect.right() - 14.0 - 29.0,
+            action_center: rect.right() - 14.0 - 29.0 - 29.0 - 8.0 - 36.0,
         }
     }
 }
@@ -2105,6 +3111,41 @@ fn paint_active_chip(painter: &egui::Painter, rect: Rect) {
         Pos2::new(start + 15.0, rect.center().y - galley.size().y * 0.5),
         galley,
         theme::accent(),
+    );
+}
+
+fn draw_check_item(ui: &mut Ui, pos: Pos2, label: &str, ok: bool) {
+    let painter = ui.painter();
+    let color = if ok {
+        theme::success()
+    } else {
+        theme::close_hover()
+    };
+    if ok {
+        widgets::draw_check(painter, Pos2::new(pos.x + 5.0, pos.y), color);
+    } else {
+        let c = Pos2::new(pos.x + 5.0, pos.y);
+        painter.line_segment(
+            [
+                Pos2::new(c.x - 3.0, c.y - 3.0),
+                Pos2::new(c.x + 3.0, c.y + 3.0),
+            ],
+            Stroke::new(1.3, color),
+        );
+        painter.line_segment(
+            [
+                Pos2::new(c.x + 3.0, c.y - 3.0),
+                Pos2::new(c.x - 3.0, c.y + 3.0),
+            ],
+            Stroke::new(1.3, color),
+        );
+    }
+    painter.text(
+        Pos2::new(pos.x + 14.0, pos.y),
+        Align2::LEFT_CENTER,
+        label,
+        theme::regular(9.0),
+        color,
     );
 }
 
@@ -2151,6 +3192,27 @@ mod tests {
     }
 
     #[test]
+    fn launch_status_animates_and_then_reports_running() {
+        assert_eq!(launch_status(Duration::ZERO), "正在启动.");
+        assert_eq!(
+            launch_status(Duration::from_millis(LAUNCH_DOTS_MS as u64)),
+            "正在启动.."
+        );
+        assert_eq!(
+            launch_status(Duration::from_millis((LAUNCH_DOTS_MS * 2) as u64)),
+            "正在启动..."
+        );
+        assert_eq!(
+            launch_status(Duration::from_millis((LAUNCH_DOTS_MS * 3) as u64)),
+            "正在启动."
+        );
+        assert_eq!(
+            launch_status(Duration::from_secs(LAUNCH_STARTUP_SECS)),
+            "运行中"
+        );
+    }
+
+    #[test]
     fn table_columns_are_ordered_and_fit_the_content() {
         let content = Rect::from_min_max(Pos2::new(388.0, 172.0), Pos2::new(1142.0, 680.0));
         let columns = TableColumns::new(content);
@@ -2159,7 +3221,9 @@ mod tests {
         assert!(columns.date < columns.size);
         assert!(columns.size < columns.status);
         assert!(columns.status < columns.action_center);
-        assert!(columns.action_center < content.right());
-        assert!(columns.action_center - 41.0 > columns.status + 40.0);
+        assert!(columns.action_center < columns.remove_center);
+        assert!(columns.remove_center < content.right());
+        assert!(columns.action_center + 36.0 <= columns.remove_center - 29.0);
+        assert!(columns.action_center - 36.0 > columns.status + 40.0);
     }
 }

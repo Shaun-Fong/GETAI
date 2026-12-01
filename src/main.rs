@@ -3,6 +3,7 @@
 mod announcement;
 mod app;
 mod data;
+mod gamecheck;
 mod icon;
 mod logs;
 mod packages;
@@ -12,6 +13,13 @@ mod update;
 mod widgets;
 
 fn main() -> eframe::Result {
+    std::panic::set_hook(Box::new(|info| {
+        let path = std::env::temp_dir().join("vic-panic.log");
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        let _ = std::fs::write(path, format!("{info}\n\n{backtrace}\n"));
+        eprintln!("Vic panic: {info}");
+    }));
+
     let channel = update::Channel::detect();
     let channel_suffix = if channel.is_dev() { " · DEV" } else { "" };
     let viewport = egui::ViewportBuilder::default()

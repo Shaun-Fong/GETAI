@@ -1,7 +1,7 @@
 //! Data shown by the launcher. Everything here is built from the release
 //! catalogue; no demo branches or fake builds live in the UI anymore.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 
 use egui::Color32;
 
@@ -67,12 +67,14 @@ impl ActiveBuild {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Settings {
     pub check_updates: bool,
     pub auto_activate: bool,
     pub minimize_to_tray: bool,
     pub verbose_logs: bool,
+    pub game_dir: String,
+    pub working_dir: String,
 }
 
 impl Default for Settings {
@@ -82,7 +84,22 @@ impl Default for Settings {
             auto_activate: true,
             minimize_to_tray: false,
             verbose_logs: false,
+            game_dir: String::new(),
+            working_dir: default_working_dir(),
         }
+    }
+}
+
+fn default_working_dir() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        r"C:\Vic".to_owned()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::var("HOME")
+            .map(|home| format!("{home}/Vic"))
+            .unwrap_or_else(|_| "Vic".to_owned())
     }
 }
 
@@ -115,7 +132,7 @@ fn split_timestamp(value: &str) -> (String, String) {
     (date, time)
 }
 
-pub fn branches_from_packages(packages: &[Package]) -> Vec<Branch> {
+pub fn branches_from_packages(packages: &[Package], working_dir: &Path) -> Vec<Branch> {
     packages
         .iter()
         .filter(|package| package.is_windows_package())
@@ -127,7 +144,7 @@ pub fn branches_from_packages(packages: &[Package]) -> Vec<Branch> {
                 .size
                 .map(human_size)
                 .unwrap_or_else(|| "—".to_owned());
-            let downloaded = package.installed();
+            let downloaded = package.installed(working_dir);
             let build = Build {
                 date: date.clone(),
                 time: time.clone(),
@@ -192,7 +209,7 @@ mod tests {
 
     #[test]
     fn catalogue_builds_branch_and_build_rows() {
-        let branches = branches_from_packages(&[package()]);
+        let branches = branches_from_packages(&[package()], Path::new("C:/Vic"));
         assert_eq!(branches.len(), 1);
         let branch = &branches[0];
         assert_eq!(branch.owner, "trustno1-coder");
@@ -208,7 +225,7 @@ mod tests {
 
     #[test]
     fn launch_values_change_command_line() {
-        let branches = branches_from_packages(&[package()]);
+        let branches = branches_from_packages(&[package()], Path::new("C:/Vic"));
         let mut branch = branches[0].clone();
         branch
             .launch

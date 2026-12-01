@@ -430,6 +430,23 @@ fn validate_launch(launch: &crate::packages::LaunchManifest) -> Result<(), Strin
                 }
             }
             ParamControl::Toggle { .. } => {}
+            ParamControl::Decimal {
+                default,
+                min,
+                max,
+                step,
+            } => {
+                if !min.is_finite()
+                    || !max.is_finite()
+                    || !step.is_finite()
+                    || *min > *max
+                    || *step <= 0.0
+                    || *default < *min
+                    || *default > *max
+                {
+                    return Err(format!("启动参数 {} 的小数范围无效", parameter.id));
+                }
+            }
         }
         if let ParamApply::Flag { arg, when } = &parameter.apply {
             if arg.trim().is_empty() || when.is_empty() {
@@ -439,6 +456,15 @@ fn validate_launch(launch: &crate::packages::LaunchManifest) -> Result<(), Strin
         if let ParamApply::Value { arg, .. } = &parameter.apply {
             if arg.trim().is_empty() {
                 return Err(format!("启动参数 {} 的 value 配置无效", parameter.id));
+            }
+        }
+        if let ParamApply::Set { name } = &parameter.apply {
+            let valid = name.starts_with("VICTORY_")
+                && name
+                    .chars()
+                    .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_');
+            if !valid {
+                return Err(format!("启动参数 {} 的 VICTORY_* 名称无效", parameter.id));
             }
         }
     }

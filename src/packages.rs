@@ -6,7 +6,6 @@
 
 use std::{
     collections::BTreeMap,
-    env,
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -119,10 +118,23 @@ pub enum ParamControl {
         #[serde(default = "default_step")]
         step: i64,
     },
+    Decimal {
+        default: f64,
+        #[serde(default)]
+        min: f64,
+        #[serde(default)]
+        max: f64,
+        #[serde(default = "default_decimal_step")]
+        step: f64,
+    },
 }
 
 fn default_step() -> i64 {
     1
+}
+
+fn default_decimal_step() -> f64 {
+    0.1
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -144,6 +156,8 @@ pub enum ParamApply {
         #[serde(default)]
         omit: Vec<String>,
     },
+    /// A Victory `--set NAME=VALUE` override, used for the VICTORY_* switches.
+    Set { name: String },
 }
 
 fn default_true() -> String {
@@ -159,6 +173,7 @@ impl LaunchManifest {
                     ParamControl::Select { default, .. } => default.clone(),
                     ParamControl::Toggle { default } => default.to_string(),
                     ParamControl::Number { default, .. } => default.to_string(),
+                    ParamControl::Decimal { default, .. } => default.to_string(),
                 };
                 (parameter.id.clone(), value)
             })
@@ -177,6 +192,15 @@ impl LaunchManifest {
                 ParamApply::Value { arg, omit } if !omit.iter().any(|skip| skip == &value) => {
                     args.push(arg.clone());
                     args.push(value);
+                }
+                ParamApply::Set { name } if !value.is_empty() => {
+                    let value = match (&parameter.control, value.as_str()) {
+                        (ParamControl::Toggle { .. }, "true") => "1",
+                        (ParamControl::Toggle { .. }, "false") => "0",
+                        _ => value.as_str(),
+                    };
+                    args.push("--set".to_owned());
+                    args.push(format!("{name}={value}"));
                 }
                 _ => {}
             }
@@ -206,6 +230,7 @@ fn default_value(control: &ParamControl) -> String {
         ParamControl::Select { default, .. } => default.clone(),
         ParamControl::Toggle { default } => default.to_string(),
         ParamControl::Number { default, .. } => default.to_string(),
+        ParamControl::Decimal { default, .. } => default.to_string(),
     }
 }
 
@@ -214,18 +239,18 @@ impl Package {
         self.platform == "windows-x86_64"
     }
 
-    pub fn install_dir(&self) -> PathBuf {
-        package_root()
+    pub fn install_dir(&self, working_dir: &Path) -> PathBuf {
+        package_root(working_dir)
             .join(safe_component(&self.id))
             .join(safe_component(&self.version))
     }
 
-    pub fn executable_path(&self) -> PathBuf {
-        self.install_dir().join(&self.launch.executable)
+    pub fn executable_path(&self, working_dir: &Path) -> PathBuf {
+        self.install_dir(working_dir).join(&self.launch.executable)
     }
 
-    pub fn installed(&self) -> bool {
-        self.is_windows_package() && self.executable_path().is_file()
+    pub fn installed(&self, working_dir: &Path) -> bool {
+        self.is_windows_package() && self.executable_path(working_dir).is_file()
     }
 
     /// Downloads the package into its stable install directory. The file is
@@ -233,6 +258,7 @@ impl Package {
     /// replaces a working package.
     pub fn download(
         &self,
+        working_dir: &Path,
         cancel: &Arc<AtomicBool>,
         progress: &mut dyn FnMut(f32),
     ) -> Result<(), String> {
@@ -240,10 +266,10 @@ impl Package {
             return Err("这个构建只支持 Windows".to_owned());
         }
 
-        let dir = self.install_dir();
+        let dir = self.install_dir(working_dir);
         fs::create_dir_all(&dir)
             .map_err(|error| format!("无法创建构建目录 {}：{error}", dir.display()))?;
-        let target = self.executable_path();
+        let target = self.executable_path(working_dir);
         let part = target.with_extension("download");
 
         if part.exists() {
@@ -338,37 +364,8 @@ impl Package {
     }
 }
 
-pub fn package_root() -> PathBuf {
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(base) = env::var("LOCALAPPDATA") {
-            return PathBuf::from(base).join("Vic").join("packages");
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(home) = env::var("HOME") {
-            return PathBuf::from(home)
-                .join("Library")
-                .join("Application Support")
-                .join("Vic")
-                .join("packages");
-        }
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        if let Ok(base) = env::var("XDG_DATA_HOME") {
-            return PathBuf::from(base).join("Vic").join("packages");
-        }
-        if let Ok(home) = env::var("HOME") {
-            return PathBuf::from(home)
-                .join(".local")
-                .join("share")
-                .join("Vic")
-                .join("packages");
-        }
-    }
-    env::temp_dir().join("vic-packages")
+pub fn package_root(working_dir: &Path) -> PathBuf {
+    working_dir.join("packages")
 }
 
 fn safe_component(value: &str) -> String {
@@ -386,10 +383,11 @@ fn safe_component(value: &str) -> String {
 
 pub fn launch(
     package: &Package,
+    working_dir: &Path,
     game: &Path,
     values: &BTreeMap<String, String>,
 ) -> Result<(PathBuf, Vec<String>), String> {
-    let executable = package.executable_path();
+    let executable = package.executable_path(working_dir);
     if !executable.is_file() {
         return Err("当前构建尚未下载".to_owned());
     }
@@ -498,6 +496,38 @@ mod tests {
     }
 
     #[test]
+    fn victory_env_switches_become_set_args() {
+        let manifest: LaunchManifest = serde_json::from_value(serde_json::json!({
+            "executable": "victory.exe",
+            "game": {"label": "GTA VI", "file_name": "game_scarlett_master.exe"},
+            "base_args": ["play"],
+            "parameters": [{
+                "id": "ambient",
+                "label": "Ambient",
+                "control": {"kind": "decimal", "default": 1.5, "min": 0.0, "max": 2.0, "step": 0.05},
+                "apply": {"kind": "set", "name": "VICTORY_AMBIENT"}
+            }, {
+                "id": "thin",
+                "label": "Thin",
+                "control": {"kind": "toggle", "default": true},
+                "apply": {"kind": "set", "name": "VICTORY_THIN"}
+            }]
+        }))
+        .unwrap();
+        let values = manifest.default_values();
+        assert_eq!(
+            manifest.args(&values),
+            vec![
+                "play",
+                "--set",
+                "VICTORY_AMBIENT=1.5",
+                "--set",
+                "VICTORY_THIN=1"
+            ]
+        );
+    }
+
+    #[test]
     fn package_install_paths_are_stable() {
         let package: Package = serde_json::from_value(serde_json::json!({
             "id": "nvidia",
@@ -513,8 +543,11 @@ mod tests {
             }
         }))
         .unwrap();
-        assert!(package.install_dir().ends_with("nvidia/2026.12.1.0-dev.1"));
-        assert!(package.executable_path().ends_with("victory.exe"));
+        let base = Path::new("C:/Vic");
+        assert!(package
+            .install_dir(base)
+            .ends_with("packages/nvidia/2026.12.1.0-dev.1"));
+        assert!(package.executable_path(base).ends_with("victory.exe"));
     }
 
     #[test]

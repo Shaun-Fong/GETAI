@@ -20,6 +20,7 @@ pub enum ActionVariant {
     Download,
     Cancel,
     Activate,
+    Remove,
 }
 
 pub fn window_control(
@@ -179,6 +180,23 @@ pub fn table_action(
                     theme::accent()
                 },
             ),
+            ActionVariant::Remove => (
+                if hovered {
+                    theme::tint(theme::close_hover(), 18)
+                } else {
+                    Color32::TRANSPARENT
+                },
+                if hovered {
+                    theme::close_hover()
+                } else {
+                    theme::border_soft()
+                },
+                if hovered {
+                    theme::close_hover()
+                } else {
+                    theme::text_muted()
+                },
+            ),
         }
     };
 
@@ -215,6 +233,24 @@ pub fn table_action(
             );
         }
         ActionVariant::Activate => draw_play(painter, icon_center, 7.0, text_color),
+        ActionVariant::Remove => {
+            let d = 2.8;
+            let stroke = Stroke::new(1.2, text_color);
+            painter.line_segment(
+                [
+                    Pos2::new(icon_center.x - d, icon_center.y - d),
+                    Pos2::new(icon_center.x + d, icon_center.y + d),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(icon_center.x + d, icon_center.y - d),
+                    Pos2::new(icon_center.x - d, icon_center.y + d),
+                ],
+                stroke,
+            );
+        }
     }
     painter.galley(
         Pos2::new(
@@ -335,7 +371,8 @@ pub fn update_button(ui: &mut Ui, rect: Rect, id: Id, updating: bool, label: &st
     })
 }
 
-pub fn launch_button(ui: &mut Ui, rect: Rect, enabled: bool) -> Response {
+pub fn launch_button(ui: &mut Ui, rect: Rect, enabled: bool, running: Option<&str>) -> Response {
+    let is_running = running.is_some();
     let sense = if enabled {
         Sense::click()
     } else {
@@ -346,7 +383,9 @@ pub fn launch_button(ui: &mut Ui, rect: Rect, enabled: bool) -> Response {
     let pressed = enabled && response.is_pointer_button_down_on();
     let painter = ui.painter();
 
-    let fill = if !enabled {
+    let fill = if is_running {
+        theme::accent_dim()
+    } else if !enabled {
         theme::surface()
     } else if pressed {
         theme::accent_pressed()
@@ -357,20 +396,35 @@ pub fn launch_button(ui: &mut Ui, rect: Rect, enabled: bool) -> Response {
     };
 
     painter.rect_filled(rect, 8.0, fill);
+    if is_running {
+        painter.rect_stroke(
+            rect.shrink(0.5),
+            8.0,
+            Stroke::new(1.0, theme::accent_line()),
+            StrokeKind::Inside,
+        );
+    }
 
-    let text_color = if enabled {
+    let text_color = if is_running {
+        theme::accent()
+    } else if enabled {
         Color32::WHITE
     } else {
         theme::text_faint()
     };
+    let label = running.unwrap_or("启动");
     let font = theme::strong(14.0);
-    let galley = painter.layout_no_wrap("启动".to_owned(), font, text_color);
+    let galley = painter.layout_no_wrap(label.to_owned(), font, text_color);
     let icon_w = 10.0;
     let gap = 9.0;
     let total = icon_w + gap + galley.size().x;
     let start_x = rect.center().x - total * 0.5;
     let icon_center = Pos2::new(start_x + icon_w * 0.5, rect.center().y);
-    draw_play(painter, icon_center, 9.0, text_color);
+    if is_running {
+        painter.circle_filled(icon_center, 3.2, theme::accent());
+    } else {
+        draw_play(painter, icon_center, 9.0, text_color);
+    }
     painter.galley(
         Pos2::new(
             start_x + icon_w + gap,

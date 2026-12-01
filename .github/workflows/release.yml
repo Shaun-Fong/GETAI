@@ -31,6 +31,36 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
+      - name: Validate NVIDIA launch manifest
+        run: |
+          python - <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          spec = json.loads(Path("release/victory-nvidia.json").read_text(encoding="utf-8"))
+          params = spec["launch"]["parameters"]
+          ids = [p["id"] for p in params]
+          if len(ids) != len(set(ids)):
+              sys.exit("duplicate launch parameter id")
+
+          expected = {
+              "VICTORY_AMBIENT_AIR", "VICTORY_AMBIENT",
+              "VICTORY_TEXTURE_NO_WAIT", "VICTORY_RELAY", "VICTORY_WIDE_BACK",
+              "VICTORY_CARD_REHASH_RUNS", "VICTORY_JOIN_COPIES",
+              "VICTORY_INDIRECT_WINDOW", "VICTORY_RELAY_COPY", "VICTORY_CARD_STEPS",
+              "VICTORY_INDIRECT_BATCH", "VICTORY_MAP_THREADS", "VICTORY_CARD_AWAKE",
+              "VICTORY_SHOW_AFTER", "VICTORY_THIN", "VICTORY_JOIN_PARTS",
+              "VICTORY_UPLOAD_AHEAD", "VICTORY_LEVELS_ON_DEMAND",
+              "VICTORY_CARD_BUFFERS_MIN_KB", "VICTORY_LOG",
+          }
+          actual = {p["apply"]["name"] for p in params if p["apply"].get("kind") == "set"}
+          missing = sorted(expected - actual)
+          if missing:
+              sys.exit(f"missing VICTORY_* controls: {', '.join(missing)}")
+          print(f"Validated {len(params)} launch parameters ({len(actual)} VICTORY_* switches)")
+          PY
+
       - name: Resolve version
         id: release
         env:
