@@ -1,0 +1,126 @@
+{
+  "id": "nvidia",
+  "name": "VIctory-NVIDIA",
+  "owner": "trustno1-coder",
+  "repo": "VIctory-NVIDIA",
+  "source_commit": "63b902fe1720a5188ee79d94a88c8de0470f6349",
+  "source_branch": "main",
+  "source_url": "https://github.com/trustno1-coder/VIctory-NVIDIA",
+  "platform": "windows-x86_64",
+  "license": "GPL-3.0-or-later",
+  "launch": {
+    "executable": "vic-nvidia-victory.exe",
+    "game": {
+      "label": "GTA VI",
+      "file_name": "game_scarlett_master.exe"
+    },
+    "base_args": ["play"],
+    "parameters": [
+      {
+        "id": "series",
+        "label": "主机模式",
+        "help": "Series X 原生输出；Series S 使用更轻量的内置配置。",
+        "control": {
+          "kind": "select",
+          "default": "series-x",
+          "choices": [
+            {"label": "Series X", "value": "series-x"},
+            {"label": "Series S", "value": "series-s"}
+          ]
+        },
+        "apply": {"kind": "flag", "arg": "--series-s", "when": "series-s"}
+      },
+      {
+        "id": "resolution",
+        "label": "输出分辨率",
+        "help": "1440 为 2560×1440；1080to1440 由游戏内部放大；4k 为 3840×2160。",
+        "control": {
+          "kind": "select",
+          "default": "1440",
+          "choices": [
+            {"label": "2560 × 1440", "value": "1440"},
+            {"label": "1080p → 1440p", "value": "1080to1440"},
+            {"label": "3840 × 2160", "value": "4k"}
+          ]
+        },
+        "apply": {"kind": "value", "arg": "--res"}
+      },
+      {
+        "id": "dlss",
+        "label": "DLSS",
+        "help": "使用 NVIDIA DLSS 代替游戏自带放大；需要 NVIDIA 运行文件。",
+        "control": {
+          "kind": "select",
+          "default": "quality",
+          "choices": [
+            {"label": "关闭", "value": "off"},
+            {"label": "DLAA", "value": "dlaa"},
+            {"label": "质量", "value": "quality"},
+            {"label": "平衡", "value": "balanced"},
+            {"label": "性能", "value": "performance"}
+          ]
+        },
+        "apply": {"kind": "value", "arg": "--dlss"}
+      },
+      {
+        "id": "framegen",
+        "label": "帧生成倍率",
+        "help": "0 为关闭；2–6 为开启的多帧生成倍率。",
+        "control": {
+          "kind": "number",
+          "default": 0,
+          "min": 0,
+          "max": 6,
+          "step": 1
+        },
+        "apply": {"kind": "value", "arg": "--framegen", "omit": ["0"]}
+      },
+      {
+        "id": "framegen_ready",
+        "label": "预启用帧生成",
+        "help": "启动时准备好但不开启，可在 F1 菜单中切换；可能影响首段性能。",
+        "control": {"kind": "toggle", "default": false},
+        "apply": {"kind": "flag", "arg": "--framegen-ready", "when": "true"}
+      },
+      {
+        "id": "fg_type",
+        "label": "帧生成实现",
+        "help": "auto 会在支持时使用 DLSS，否则使用 AMD FSR 3。",
+        "control": {
+          "kind": "select",
+          "default": "auto",
+          "choices": [
+            {"label": "自动", "value": "auto"},
+            {"label": "DLSS", "value": "dlss"},
+            {"label": "FSR 3", "value": "fsr"}
+          ]
+        },
+        "apply": {"kind": "value", "arg": "--fg-type"}
+      },
+      {
+        "id": "fps",
+        "label": "帧率上限",
+        "help": "30 接近游戏原生帧率；1000 表示不限制。",
+        "control": {
+          "kind": "number",
+          "default": 1000,
+          "min": 1,
+          "max": 1000,
+          "step": 10
+        },
+        "apply": {"kind": "value", "arg": "--fps", "omit": ["1000"]}
+      },
+      {
+        "id": "preload",
+        "label": "预加载着色器",
+        "help": "启动前编译全部着色器，耗时较长，但可减少首次游玩卡顿。",
+        "control": {"kind": "toggle", "default": false},
+        "apply": {"kind": "flag", "arg": "--preload", "when": "true"}
+      }
+    ],
+    "notes": [
+      "F1 菜单会覆盖本次启动传入的部分设置。",
+      "首次启动会按需下载 NVIDIA / AMD / D3D12 运行文件。"
+    ]
+  }
+}

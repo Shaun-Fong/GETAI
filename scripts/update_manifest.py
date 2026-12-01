@@ -12,7 +12,8 @@ from urllib.parse import quote
 
 REPO = "Shaun-Fong/Vic"
 RELEASE_PREFIX = f"https://github.com/{REPO}/releases/download"
-SCHEMA = 1
+SCHEMA = 2
+CHANNELS = ("stable", "dev")
 PLATFORMS = (
     "windows-x86_64",
     "linux-x86_64",
@@ -30,8 +31,8 @@ def sha256_file(path: Path) -> str:
 
 
 def asset_url(tag: str, asset_name: str) -> str:
-    if not tag.startswith("v"):
-        raise ValueError(f"release tag must start with 'v': {tag!r}")
+    if tag != "dev" and not tag.startswith("v"):
+        raise ValueError(f"release tag must be 'dev' or start with 'v': {tag!r}")
     return f"{RELEASE_PREFIX}/{tag}/{quote(asset_name)}"
 
 
@@ -89,17 +90,71 @@ def merge_packages(
     return [merged[package_id] for package_id in order]
 
 
+def build_package_entry(
+    spec: dict[str, Any],
+    *,
+    tag: str,
+    version: str,
+    channel: str,
+    asset_path: Path,
+) -> dict[str, Any]:
+    required = ("id", "name", "owner", "repo", "source_commit", "launch")
+    missing = [key for key in required if not spec.get(key)]
+    if missing:
+        raise ValueError(f"package spec is missing: {', '.join(missing)}")
+    if not asset_path.is_file():
+        raise FileNotFoundError(asset_path)
+    package_id = str(spec["id"])
+    if not all(character.isalnum() or character in "-_" for character in package_id):
+        raise ValueError(f"unsafe package id: {package_id!r}")
+
+    meta = file_meta(asset_path)
+    built_at = (
+        datetime.now(timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+    owner = str(spec["owner"])
+    repo = str(spec["repo"])
+    return {
+        "id": package_id,
+        "name": str(spec["name"]),
+        "owner": owner,
+        "repo": repo,
+        "source_url": str(
+            spec.get("source_url", f"https://github.com/{owner}/{repo}")
+        ),
+        "source_commit": str(spec["source_commit"]),
+        "source_branch": str(spec.get("source_branch", "main")),
+        "platform": str(spec.get("platform", "windows-x86_64")),
+        "license": str(spec.get("license", "GPL-3.0-or-later")),
+        "version": version,
+        "channel": channel,
+        "built_at": built_at,
+        "asset": {
+            "url": asset_url(tag, asset_path.name),
+            **meta,
+        },
+        "launch": spec["launch"],
+    }
+
+
 def make_manifest(
     *,
     version: str,
     tag: str,
+    channel: str,
     assets: dict[str, Path],
     announcement: str = "",
     previous_packages: list[dict[str, Any]] | None = None,
     packages: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    if channel not in CHANNELS:
+        raise ValueError(f"unknown channel: {channel!r}")
     return {
         "schema": SCHEMA,
+        "channel": channel,
         "release": version,
         "generated_at": datetime.now(timezone.utc)
         .replace(microsecond=0)

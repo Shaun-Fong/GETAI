@@ -3,6 +3,7 @@ name: Release
 on:
   push:
     branches:
+      - dev
       - release
 
 permissions:
@@ -17,36 +18,58 @@ env:
 
 jobs:
   prepare:
-    name: Prepare release version
+    name: Prepare release
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.version.outputs.version }}
-      tag: ${{ steps.version.outputs.tag }}
-      previous_tag: ${{ steps.version.outputs.previous_tag }}
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
+      channel: ${{ steps.release.outputs.channel }}
+      environment: ${{ steps.release.outputs.environment }}
+      previous_tag: ${{ steps.release.outputs.previous_tag }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
       - name: Resolve version
-        id: version
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           TODAY=$(TZ=Asia/Shanghai date +%Y.%-m.%-d)
-          PREV_TAG=$(gh release list --limit 1 --json tagName --jq '.[0].tagName // ""')
-          N=0
-          if [[ "$PREV_TAG" == "v${TODAY}."* ]]; then
-            N=$(( ${PREV_TAG##*.} + 1 ))
-          fi
-          VERSION="${TODAY}.${N}"
-          printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
-          printf 'tag=v%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
-          printf 'previous_tag=%s\n' "$PREV_TAG" >> "$GITHUB_OUTPUT"
-          echo "Preparing Vic ${VERSION}; previous release: ${PREV_TAG:-none}"
 
-  build:
-    name: Build (${{ matrix.artifact }})
+          if [ "$GITHUB_REF_NAME" = "dev" ]; then
+            VERSION="${TODAY}.${GITHUB_RUN_NUMBER}-dev.${GITHUB_RUN_ATTEMPT}"
+            TAG="dev"
+            CHANNEL="dev"
+            ENVIRONMENT="dev"
+            PREV_TAG="dev"
+            PRERELEASE="true"
+          else
+            PREV_TAG=$(gh release list --limit 100 --json tagName,isPrerelease \
+              --jq '[.[] | select(.isPrerelease == false)][0].tagName // ""')
+            N=0
+            if [[ "$PREV_TAG" == "v${TODAY}."* ]]; then
+              N=$(( ${PREV_TAG##*.} + 1 ))
+            fi
+            VERSION="${TODAY}.${N}"
+            TAG="v${VERSION}"
+            CHANNEL="stable"
+            ENVIRONMENT="release"
+            PRERELEASE="false"
+          fi
+
+          printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
+          printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
+          printf 'channel=%s\n' "$CHANNEL" >> "$GITHUB_OUTPUT"
+          printf 'environment=%s\n' "$ENVIRONMENT" >> "$GITHUB_OUTPUT"
+          printf 'previous_tag=%s\n' "$PREV_TAG" >> "$GITHUB_OUTPUT"
+          printf 'prerelease=%s\n' "$PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "Preparing Vic ${VERSION} (${CHANNEL}); previous: ${PREV_TAG:-none}"
+
+  build-vic:
+    name: Build Vic (${{ matrix.artifact }})
     needs: prepare
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
@@ -107,17 +130,66 @@ jobs:
       - name: Upload release asset
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
+          name: asset-${{ matrix.artifact }}
           path: dist/${{ matrix.artifact }}
           if-no-files-found: error
 
+  build-victory-nvidia:
+    name: Build VIctory-NVIDIA
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out VIctory-NVIDIA
+        uses: actions/checkout@v4
+        with:
+          repository: trustno1-coder/VIctory-NVIDIA
+          ref: 63b902fe1720a5188ee79d94a88c8de0470f6349
+          path: victory-nvidia
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: victory-nvidia
+
+      - name: Build VIctory-NVIDIA
+        working-directory: victory-nvidia
+        run: cargo build --locked --release
+
+      - name: Smoke test launcher
+        working-directory: victory-nvidia
+        shell: pwsh
+        run: |
+          $bytes = [IO.File]::ReadAllBytes("target\release\victory.exe")
+          if ($bytes.Length -lt 1024) { throw "victory.exe is unexpectedly small" }
+          .\target\release\victory.exe play --help | Out-Host
+
+      - name: Stage release asset
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item victory-nvidia\target\release\victory.exe dist\vic-nvidia-victory.exe
+          Get-Item dist\vic-nvidia-victory.exe | Format-List Name,Length
+
+      - name: Upload release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-victory-nvidia
+          path: dist/vic-nvidia-victory.exe
+          if-no-files-found: error
+
   publish:
-    name: Publish GitHub release
+    name: Publish (${{ needs.prepare.outputs.channel }})
     needs:
       - prepare
-      - build
+      - build-vic
+      - build-victory-nvidia
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    environment: ${{ needs.prepare.outputs.environment }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -126,7 +198,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: dist
-          pattern: vic-*
+          pattern: asset-*
           merge-multiple: true
 
       - name: Download previous catalogue
@@ -135,41 +207,71 @@ jobs:
           PREV_TAG: ${{ needs.prepare.outputs.previous_tag }}
         run: |
           set -euo pipefail
-          if [ -n "$PREV_TAG" ]; then
-            mkdir -p previous
-            gh release download "$PREV_TAG" --pattern info.json --dir previous
+          mkdir -p previous
+          if [ -z "$PREV_TAG" ]; then
+            echo "First release; no previous catalogue"
+            exit 0
+          fi
+          if ! gh release download "$PREV_TAG" --pattern info.json --dir previous 2>/dev/null; then
+            echo "No info.json on $PREV_TAG; starting with an empty package catalogue"
+            rm -f previous/info.json
           fi
 
       - name: Generate info.json
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
         run: |
           set -euo pipefail
           ANNOUNCEMENT_ARGS=()
           if [ -f announcement.txt ]; then
             ANNOUNCEMENT_ARGS=(--announcement-file announcement.txt)
           fi
+          PREVIOUS_ARGS=()
+          if [ -f previous/info.json ]; then
+            PREVIOUS_ARGS=(--previous previous/info.json)
+          fi
           python scripts/release_info.py \
-            --version "${{ needs.prepare.outputs.version }}" \
-            --tag "${{ needs.prepare.outputs.tag }}" \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --channel "$CHANNEL" \
             --asset windows-x86_64=dist/vic-windows-x86_64.exe \
             --asset linux-x86_64=dist/vic-linux-x86_64 \
             --asset macos-aarch64=dist/vic-macos-aarch64 \
             --asset macos-x86_64=dist/vic-macos-x86_64 \
+            --package release/victory-nvidia.json=dist/vic-nvidia-victory.exe \
             "${ANNOUNCEMENT_ARGS[@]}" \
-            --previous previous/info.json \
+            "${PREVIOUS_ARGS[@]}" \
             --output dist/info.json
           chmod +x dist/vic-linux-x86_64 dist/vic-macos-aarch64 dist/vic-macos-x86_64
           python -m json.tool dist/info.json > /dev/null
+          ls -lh dist
 
-      - name: Create GitHub release
+      - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.prepare.outputs.version }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
           set -euo pipefail
-          gh release create "$TAG" dist/* \
-            --target "$GITHUB_SHA" \
-            --title "Vic $VERSION" \
-            --notes "Automated Vic release ${VERSION}.
+          NOTES="Automated Vic ${CHANNEL} release ${VERSION}.
 
           Built from ${GITHUB_SHA}."
+
+          if [ "$CHANNEL" = "dev" ]; then
+            gh release delete dev --yes --cleanup-tag 2>/dev/null || true
+            git push origin :refs/tags/dev 2>/dev/null || true
+            gh release create dev dist/* \
+              --target "$GITHUB_SHA" \
+              --title "Vic Dev ${VERSION}" \
+              --prerelease \
+              --notes "$NOTES"
+          else
+            gh release create "$TAG" dist/* \
+              --target "$GITHUB_SHA" \
+              --title "Vic ${VERSION}" \
+              --notes "$NOTES"
+          fi

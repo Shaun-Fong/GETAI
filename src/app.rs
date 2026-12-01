@@ -3,9 +3,10 @@
 
 use std::{
     path::PathBuf,
+    process::Command,
     sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, TryRecvError},
+        atomic::{AtomicBool, AtomicU8, Ordering},
+        mpsc::{self, Receiver, Sender, TryRecvError},
         Arc,
     },
     time::Duration,
@@ -16,11 +17,12 @@ use egui::{
     UiBuilder, Vec2, ViewportCommand,
 };
 
-use crate::data::{self, ActiveBuild, Branch, Settings};
+use crate::data::{ActiveBuild, Branch, Settings};
 use crate::logs::{LogBook, LogLevel};
+use crate::packages::{self, Package};
 use crate::settings;
 use crate::theme;
-use crate::update::{self, CheckOutcome, CheckResult, Release};
+use crate::update::{self, Channel, CheckOutcome, CheckResult, Release};
 use crate::widgets::{self, ActionVariant, WindowControl};
 
 const BRANCH_ROW_H: f32 = 72.0;
@@ -33,12 +35,20 @@ enum Tab {
     Logs,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct DownloadJob {
     branch: usize,
     build: usize,
-    started: f64,
-    duration: f64,
+    progress: Arc<AtomicU8>,
+    cancel: Arc<AtomicBool>,
+}
+
+enum DownloadMessage {
+    Finished {
+        branch: usize,
+        build: usize,
+        result: Result<(), String>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -84,11 +94,15 @@ pub struct VicApp {
     tab: Tab,
     active: Option<ActiveBuild>,
     downloads: Vec<DownloadJob>,
+    download_tx: Sender<DownloadMessage>,
+    download_rx: Receiver<DownloadMessage>,
     update_state: UpdateState,
     update_rx: Option<Receiver<UpdateMessage>>,
+    channel: Channel,
     settings_open: bool,
     settings_page: settings::Page,
     settings: Settings,
+    game_path: String,
     announcement_open: bool,
     announcement_seen: bool,
     announcement_text: String,
@@ -101,23 +115,25 @@ impl VicApp {
         theme::install(&cc.egui_ctx);
         cc.egui_ctx.set_zoom_factor(theme::UI_SCALE);
 
-        let branches = data::branches();
-        let logs = LogBook::demo(update::CURRENT_VERSION, branches.len());
+        let channel = Channel::detect();
+        let logs = LogBook::demo(update::CURRENT_VERSION, 0);
+        let (download_tx, download_rx) = mpsc::channel();
 
         let mut app = Self {
-            branches,
+            branches: Vec::new(),
             selected: 0,
             tab: Tab::Versions,
-            active: Some(ActiveBuild {
-                branch: 0,
-                build: 0,
-            }),
+            active: None,
             downloads: Vec::new(),
+            download_tx,
+            download_rx,
             update_state: UpdateState::Idle,
             update_rx: None,
+            channel,
             settings_open: false,
             settings_page: settings::Page::General,
             settings: Settings::default(),
+            game_path: String::new(),
             announcement_open: false,
             announcement_seen: false,
             announcement_text: String::new(),
@@ -128,29 +144,48 @@ impl VicApp {
         app
     }
 
-    fn tick_downloads(&mut self, ctx: &egui::Context, now: f64) {
-        let mut finished = Vec::new();
-        self.downloads.retain(|job| {
-            let done = now - job.started >= job.duration;
-            if done {
-                finished.push((job.branch, job.build));
-            }
-            !done
-        });
-
-        for (branch, build) in finished {
-            let label = self.build_label(branch, build);
-            if let Some(branch) = self.branches.get_mut(branch) {
-                if let Some(build) = branch.builds.get_mut(build) {
-                    build.downloaded = true;
+    fn tick_downloads(&mut self, ctx: &egui::Context) {
+        loop {
+            match self.download_rx.try_recv() {
+                Ok(DownloadMessage::Finished {
+                    branch,
+                    build,
+                    result,
+                }) => {
+                    let label = self.build_label(branch, build);
+                    self.downloads
+                        .retain(|job| job.branch != branch || job.build != build);
+                    match result {
+                        Ok(()) => {
+                            if let Some(branch) = self.branches.get_mut(branch) {
+                                if let Some(build) = branch.builds.get_mut(build) {
+                                    build.downloaded = true;
+                                }
+                            }
+                            if self.settings.auto_activate && self.active.is_none() {
+                                self.active = Some(ActiveBuild { branch, build });
+                            }
+                            self.logs.push(
+                                LogLevel::Success,
+                                "BUILD",
+                                format!("下载并安装完成：{label}"),
+                            );
+                        }
+                        Err(error) => {
+                            self.logs.push(
+                                LogLevel::Error,
+                                "BUILD",
+                                format!("下载失败：{label} · {error}"),
+                            );
+                        }
+                    }
                 }
+                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
-            self.logs
-                .push(LogLevel::Success, "BUILD", format!("下载完成：{label}"));
         }
 
         if !self.downloads.is_empty() {
-            ctx.request_repaint_after(Duration::from_millis(16));
+            ctx.request_repaint_after(Duration::from_millis(80));
         }
     }
 
@@ -163,31 +198,95 @@ impl VicApp {
             return;
         }
 
+        let Some(package) = self
+            .branches
+            .get(branch)
+            .and_then(|branch| branch.builds.get(build))
+            .map(|build| build.package.clone())
+        else {
+            return;
+        };
+
+        let progress = Arc::new(AtomicU8::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
         self.downloads.push(DownloadJob {
             branch,
             build,
-            started: ctx.input(|i| i.time),
-            duration: 4.0,
+            progress: Arc::clone(&progress),
+            cancel: Arc::clone(&cancel),
         });
+
         let label = self.build_label(branch, build);
         self.logs
             .push(LogLevel::Info, "BUILD", format!("开始下载：{label}"));
+
+        let tx = self.download_tx.clone();
+        let thread_ctx = ctx.clone();
+        let spawn = std::thread::Builder::new()
+            .name("vic-package-download".to_owned())
+            .spawn(move || {
+                let mut last_percent = 255_u8;
+                let result = package.download(&cancel, &mut |fraction| {
+                    let percent = (fraction * 100.0).round().clamp(0.0, 100.0) as u8;
+                    if percent != last_percent {
+                        last_percent = percent;
+                        progress.store(percent, Ordering::Relaxed);
+                        thread_ctx.request_repaint();
+                    }
+                });
+                let _ = tx.send(DownloadMessage::Finished {
+                    branch,
+                    build,
+                    result,
+                });
+                thread_ctx.request_repaint();
+            });
+
+        if let Err(error) = spawn {
+            self.downloads
+                .retain(|job| job.branch != branch || job.build != build);
+            self.logs.push(
+                LogLevel::Error,
+                "BUILD",
+                format!("无法启动构建下载：{error}"),
+            );
+        }
         ctx.request_repaint();
     }
 
     fn cancel_download(&mut self, ctx: &egui::Context, branch: usize, build: usize) {
-        let existed = self
+        if let Some(job) = self
             .downloads
             .iter()
-            .any(|job| job.branch == branch && job.build == build);
+            .find(|job| job.branch == branch && job.build == build)
+        {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
         self.downloads
             .retain(|job| job.branch != branch || job.build != build);
-        if existed {
-            let label = self.build_label(branch, build);
-            self.logs
-                .push(LogLevel::Warn, "BUILD", format!("已取消下载：{label}"));
-        }
+        let label = self.build_label(branch, build);
+        self.logs
+            .push(LogLevel::Warn, "BUILD", format!("已取消下载：{label}"));
         ctx.request_repaint();
+    }
+
+    fn apply_catalogue(&mut self, packages: &[Package]) {
+        let old = self.active;
+        self.branches = crate::data::branches_from_packages(packages);
+        if self.selected >= self.branches.len() {
+            self.selected = 0;
+        }
+        if old
+            .and_then(|active| active.resolve(&self.branches))
+            .is_none()
+        {
+            self.active = None;
+        }
+        self.logs.push(
+            LogLevel::Info,
+            "CORE",
+            format!("已加载 {} 个可用构建包", self.branches.len()),
+        );
     }
 
     fn begin_update_check(&mut self, ctx: &egui::Context) {
@@ -207,10 +306,11 @@ impl VicApp {
         let (tx, rx) = mpsc::channel();
         self.update_rx = Some(rx);
         let ctx = ctx.clone();
+        let channel = self.channel;
         let spawn = std::thread::Builder::new()
             .name("vic-update-check".to_owned())
             .spawn(move || {
-                let _ = tx.send(UpdateMessage::Checked(update::check_latest()));
+                let _ = tx.send(UpdateMessage::Checked(update::check_latest(channel)));
                 ctx.request_repaint();
             });
 
@@ -250,7 +350,11 @@ impl VicApp {
                         let CheckResult {
                             outcome,
                             announcement,
+                            packages,
+                            channel,
                         } = result;
+                        self.channel = channel;
+                        self.apply_catalogue(&packages);
                         match outcome {
                             CheckOutcome::NoRelease => {
                                 self.update_state = UpdateState::Idle;
@@ -527,13 +631,22 @@ impl VicApp {
             theme::strong(23.0),
             theme::text(),
         );
-        painter.text(
+        let version_rect = painter.text(
             Pos2::new(vic_rect.right() + 8.0, base.y + 4.0),
             Align2::LEFT_CENTER,
             format!("v{}", update::CURRENT_VERSION),
             theme::regular(9.5),
             theme::text_faint(),
         );
+        if self.channel.is_dev() {
+            painter.text(
+                Pos2::new(version_rect.right() + 6.0, base.y + 4.0),
+                Align2::LEFT_CENTER,
+                "DEV",
+                theme::strong(7.5),
+                theme::accent(),
+            );
+        }
         painter.text(
             Pos2::new(rect.left() + 24.0, rect.top() + 56.0),
             Align2::LEFT_CENTER,
@@ -732,6 +845,28 @@ impl VicApp {
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, 0.0, theme::bg());
 
+        if self.branches.is_empty() {
+            painter.text(
+                rect.center() - Vec2::new(0.0, 14.0),
+                Align2::CENTER_CENTER,
+                "暂无可用的 Victory 构建",
+                theme::strong(15.0),
+                theme::text_soft(),
+            );
+            painter.text(
+                rect.center() + Vec2::new(0.0, 12.0),
+                Align2::CENTER_CENTER,
+                if matches!(self.update_state, UpdateState::Checking) {
+                    "正在从发布频道同步构建目录…"
+                } else {
+                    "请检查网络，或在设置中确认更新频道。"
+                },
+                theme::regular(9.5),
+                theme::text_muted(),
+            );
+            return;
+        }
+
         let branch = &self.branches[self.selected];
         let x = rect.left() + theme::CONTENT_PAD;
         let title_y = rect.top() + 42.0;
@@ -739,7 +874,7 @@ impl VicApp {
         let owner_rect = painter.text(
             Pos2::new(x, title_y),
             Align2::LEFT_CENTER,
-            branch.owner,
+            &branch.owner,
             theme::regular(13.0),
             theme::text_muted(),
         );
@@ -753,7 +888,7 @@ impl VicApp {
         painter.text(
             Pos2::new(slash_rect.right() + 7.0, title_y),
             Align2::LEFT_CENTER,
-            branch.name,
+            &branch.name,
             theme::strong(20.0),
             theme::text(),
         );
@@ -816,7 +951,7 @@ impl VicApp {
         );
         match self.tab {
             Tab::Versions => self.versions_tab(ui, content),
-            Tab::Settings => self.settings_tab(&painter, content),
+            Tab::Settings => self.settings_tab(ui, content),
             Tab::Logs => self.logs_tab(ui, content),
         }
     }
@@ -825,7 +960,6 @@ impl VicApp {
         if rect.height() < 40.0 {
             return;
         }
-        let now = ui.input(|input| input.time);
         let painter = ui.painter().with_clip_rect(rect);
         painter.text(
             Pos2::new(rect.left(), rect.top() + 18.0),
@@ -926,7 +1060,7 @@ impl VicApp {
                         .find(|job| job.branch == selected && job.build == index);
                     let is_downloading = job.is_some();
                     let progress = job
-                        .map(|job| ((now - job.started) / job.duration).clamp(0.0, 1.0) as f32)
+                        .map(|job| job.progress.load(Ordering::Relaxed) as f32 / 100.0)
                         .unwrap_or(0.0);
 
                     if is_downloading {
@@ -969,7 +1103,7 @@ impl VicApp {
                     ui.painter().text(
                         Pos2::new(columns.name, row_rect.top() + 22.0),
                         Align2::LEFT_CENTER,
-                        build.version,
+                        &build.version,
                         theme::strong(13.0),
                         text_color,
                     );
@@ -984,14 +1118,14 @@ impl VicApp {
                     ui.painter().text(
                         Pos2::new(columns.date, row_rect.top() + 21.0),
                         Align2::LEFT_CENTER,
-                        build.date,
+                        &build.date,
                         theme::regular(10.5),
                         theme::text_secondary(),
                     );
                     ui.painter().text(
                         Pos2::new(columns.date, row_rect.top() + 38.0),
                         Align2::LEFT_CENTER,
-                        build.time,
+                        &build.time,
                         theme::regular(9.0),
                         theme::text_faint(),
                     );
@@ -999,7 +1133,7 @@ impl VicApp {
                     ui.painter().text(
                         Pos2::new(columns.size, row_rect.center().y),
                         Align2::LEFT_CENTER,
-                        build.size,
+                        &build.size,
                         theme::mono(9.5),
                         theme::text_muted(),
                     );
@@ -1116,43 +1250,195 @@ impl VicApp {
         }
     }
 
-    fn settings_tab(&self, painter: &egui::Painter, rect: Rect) {
-        let center = Pos2::new(rect.center().x, rect.center().y - 12.0);
-        let icon_rect = Rect::from_center_size(center - Vec2::new(0.0, 36.0), Vec2::splat(52.0));
-        painter.rect_filled(icon_rect, 12.0, theme::surface());
-        widgets::draw_sliders(painter, icon_rect.center(), theme::text_muted());
+    fn settings_tab(&mut self, ui: &mut Ui, rect: Rect) {
+        if self.branches.is_empty() || rect.height() < 80.0 {
+            return;
+        }
 
+        let painter = ui.painter().with_clip_rect(rect);
         painter.text(
-            center + Vec2::new(0.0, 10.0),
-            Align2::CENTER_CENTER,
-            "等待配置项",
-            theme::strong(13.0),
+            Pos2::new(rect.left(), rect.top() + 18.0),
+            Align2::LEFT_CENTER,
+            "启动参数",
+            theme::strong(12.0),
             theme::text_soft(),
         );
         painter.text(
-            center + Vec2::new(0.0, 34.0),
-            Align2::CENTER_CENTER,
-            "此分页将用于管理该分支的启动参数与运行环境。",
-            theme::regular(9.5),
-            theme::text_muted(),
-        );
-
-        let label = "功能开发中";
-        let font = theme::strong(8.0);
-        let galley = painter.layout_no_wrap(label.to_owned(), font.clone(), theme::text_faint());
-        let pill_rect = Rect::from_center_size(
-            center + Vec2::new(0.0, 66.0),
-            Vec2::new(galley.size().x + 20.0, 20.0),
-        );
-        painter.rect_filled(pill_rect, 4.0, theme::surface());
-        painter.galley(
-            Pos2::new(
-                pill_rect.center().x - galley.size().x * 0.5,
-                pill_rect.center().y - galley.size().y * 0.5,
-            ),
-            galley,
+            Pos2::new(rect.right(), rect.top() + 18.0),
+            Align2::RIGHT_CENTER,
+            "参数会随启动命令传给 Victory",
+            theme::regular(9.0),
             theme::text_faint(),
         );
+
+        let selected = self.selected;
+        let manifest = self.branches[selected].launch.manifest.clone();
+        let mut values = self.branches[selected].launch.values.clone();
+        let mut game_path = self.game_path.clone();
+
+        let body = Rect::from_min_max(
+            Pos2::new(rect.left(), rect.top() + 40.0),
+            Pos2::new(rect.right(), rect.bottom()),
+        );
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .max_rect(body)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+
+        egui::ScrollArea::vertical()
+            .id_salt(("vic-launch-parameters", selected))
+            .auto_shrink([false, false])
+            .show(&mut child, |ui| {
+                ui.set_width(body.width());
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 12.0);
+                ui.add_space(4.0);
+
+                ui.label(
+                    egui::RichText::new("游戏程序")
+                        .font(theme::strong(10.5))
+                        .color(theme::text_soft()),
+                );
+                ui.add_sized(
+                    Vec2::new(body.width().min(640.0), 30.0),
+                    egui::TextEdit::singleline(&mut game_path)
+                        .hint_text(format!("选择或输入 {}", manifest.game.file_name))
+                        .font(theme::regular(10.5)),
+                );
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} · 需要选择包含 {} 的游戏目录中的可执行文件",
+                        manifest.game.label, manifest.game.file_name
+                    ))
+                    .font(theme::regular(8.5))
+                    .color(theme::text_faint()),
+                );
+
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(4.0);
+
+                if manifest.parameters.is_empty() {
+                    ui.label(
+                        egui::RichText::new("此构建没有可调节的启动参数。")
+                            .font(theme::regular(9.5))
+                            .color(theme::text_muted()),
+                    );
+                }
+
+                for parameter in &manifest.parameters {
+                    ui.horizontal(|ui| {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(250.0, 42.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.label(
+                                    egui::RichText::new(&parameter.label)
+                                        .font(theme::strong(10.0))
+                                        .color(theme::text_soft()),
+                                );
+                                ui.label(
+                                    egui::RichText::new(&parameter.help)
+                                        .font(theme::regular(8.3))
+                                        .color(theme::text_faint()),
+                                );
+                            },
+                        );
+
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(body.width() - 270.0, 42.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| match &parameter.control {
+                                packages::ParamControl::Select { default, choices } => {
+                                    let current = values
+                                        .get(&parameter.id)
+                                        .cloned()
+                                        .unwrap_or_else(|| default.clone());
+                                    let current_label = choices
+                                        .iter()
+                                        .find(|choice| choice.value == current)
+                                        .map(|choice| choice.label.as_str())
+                                        .unwrap_or(current.as_str());
+                                    egui::ComboBox::from_id_salt((
+                                        "vic-param",
+                                        selected,
+                                        parameter.id.as_str(),
+                                    ))
+                                    .selected_text(
+                                        egui::RichText::new(current_label)
+                                            .font(theme::regular(10.0))
+                                            .color(theme::text()),
+                                    )
+                                    .width(230.0)
+                                    .show_ui(ui, |ui| {
+                                        for choice in choices {
+                                            let selected_choice = choice.value == current;
+                                            if ui
+                                                .selectable_label(
+                                                    selected_choice,
+                                                    egui::RichText::new(&choice.label)
+                                                        .font(theme::regular(10.0)),
+                                                )
+                                                .clicked()
+                                            {
+                                                values.insert(
+                                                    parameter.id.clone(),
+                                                    choice.value.clone(),
+                                                );
+                                            }
+                                        }
+                                    });
+                                }
+                                packages::ParamControl::Toggle { default } => {
+                                    let mut on = values
+                                        .get(&parameter.id)
+                                        .map(|value| value == "true")
+                                        .unwrap_or(*default);
+                                    if ui.add(egui::Checkbox::new(&mut on, "启用")).changed() {
+                                        values.insert(parameter.id.clone(), on.to_string());
+                                    }
+                                }
+                                packages::ParamControl::Number {
+                                    default,
+                                    min,
+                                    max,
+                                    step,
+                                } => {
+                                    let mut number = values
+                                        .get(&parameter.id)
+                                        .and_then(|value| value.parse::<i64>().ok())
+                                        .unwrap_or(*default);
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut number)
+                                                .range(*min..=*max)
+                                                .speed(*step as f64),
+                                        )
+                                        .changed()
+                                    {
+                                        values.insert(parameter.id.clone(), number.to_string());
+                                    }
+                                }
+                            },
+                        );
+                    });
+                }
+
+                if !manifest.notes.is_empty() {
+                    ui.add_space(6.0);
+                    for note in &manifest.notes {
+                        ui.label(
+                            egui::RichText::new(format!("· {note}"))
+                                .font(theme::regular(8.5))
+                                .color(theme::text_faint()),
+                        );
+                    }
+                }
+                ui.add_space(14.0);
+            });
+
+        self.branches[selected].launch.values = values;
+        self.game_path = game_path;
     }
 
     fn logs_tab(&mut self, ui: &mut Ui, rect: Rect) {
@@ -1548,7 +1834,7 @@ impl VicApp {
 
             let version_font = theme::strong(9.0);
             let version_galley = text_painter.layout_no_wrap(
-                build.version.to_owned(),
+                build.version.clone(),
                 version_font.clone(),
                 theme::text_secondary(),
             );
@@ -1560,16 +1846,21 @@ impl VicApp {
             text_painter.text(
                 version_rect.center(),
                 Align2::CENTER_CENTER,
-                build.version,
+                &build.version,
                 version_font,
                 theme::text_secondary(),
             );
 
             let args = branch.launch.args_line();
-            let command = if args.is_empty() {
-                "victory.exe".to_owned()
+            let game = if self.game_path.trim().is_empty() {
+                format!("<{}>", branch.launch.manifest.game.file_name)
             } else {
-                format!("victory.exe {args}")
+                self.game_path.trim().to_owned()
+            };
+            let command = if args.is_empty() {
+                format!("victory.exe \"{game}\"")
+            } else {
+                format!("victory.exe {args} \"{game}\"")
             };
             let prefix_rect = text_painter.text(
                 Pos2::new(left, rect.top() + 48.0),
@@ -1589,7 +1880,7 @@ impl VicApp {
             text_painter.text(
                 Pos2::new(left, rect.top() + 69.0),
                 Align2::LEFT_CENTER,
-                branch.launch.note,
+                branch.launch.note(),
                 theme::regular(9.0),
                 theme::text_muted(),
             );
@@ -1613,22 +1904,86 @@ impl VicApp {
         let launch_enabled = self.active.is_some();
         let launch = widgets::launch_button(ui, launch_rect, launch_enabled);
         if launch.clicked() {
-            if let Some(active) = self.active {
-                let branch = &self.branches[active.branch];
-                let build = &branch.builds[active.build];
-                let args = branch.launch.args_line();
-                let command = if args.is_empty() {
-                    "victory.exe".to_owned()
-                } else {
-                    format!("victory.exe {args}")
-                };
+            self.launch_active(&ui.ctx().clone());
+        }
+    }
+
+    fn launch_active(&mut self, ctx: &egui::Context) {
+        let Some(active) = self.active else {
+            return;
+        };
+        let Some((branch, build)) = active.resolve(&self.branches) else {
+            self.logs
+                .push(LogLevel::Error, "LAUNCH", "激活的构建已不存在");
+            return;
+        };
+
+        let game = self.game_path.trim();
+        if game.is_empty() {
+            self.logs.push(
+                LogLevel::Warn,
+                "LAUNCH",
+                format!(
+                    "请先在“参数设置”中选择游戏程序 {}",
+                    branch.launch.manifest.game.file_name
+                ),
+            );
+            self.tab = Tab::Settings;
+            ctx.request_repaint();
+            return;
+        }
+        let game_path = PathBuf::from(game);
+        if !game_path.is_file() {
+            self.logs.push(
+                LogLevel::Error,
+                "LAUNCH",
+                format!("游戏程序不存在：{}", game_path.display()),
+            );
+            self.tab = Tab::Settings;
+            return;
+        }
+
+        let package = build.package.clone();
+        let values = branch.launch.values.clone();
+        let (executable, args) = match packages::launch(&package, &game_path, &values) {
+            Ok(launch) => launch,
+            Err(error) => {
+                self.logs
+                    .push(LogLevel::Error, "LAUNCH", format!("启动失败：{error}"));
+                return;
+            }
+        };
+
+        let mut command = Command::new(&executable);
+        command.args(&args);
+        if let Some(directory) = executable.parent() {
+            command.current_dir(directory);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+
+        match command.spawn() {
+            Ok(child) => {
                 self.logs.push(
                     LogLevel::Success,
                     "LAUNCH",
                     format!(
-                        "启动 {}/{} {} · {command}（UI 模拟）",
-                        branch.owner, branch.name, build.version
+                        "已启动 {}/{} {} · PID {}",
+                        branch.owner,
+                        branch.name,
+                        build.version,
+                        child.id()
                     ),
+                );
+            }
+            Err(error) => {
+                self.logs.push(
+                    LogLevel::Error,
+                    "LAUNCH",
+                    format!("无法启动 Victory：{error}"),
                 );
             }
         }
@@ -1638,8 +1993,7 @@ impl VicApp {
 impl eframe::App for VicApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let now = ui.input(|i| i.time);
-        self.tick_downloads(&ctx, now);
+        self.tick_downloads(&ctx);
         self.tick_update(&ctx);
 
         let full = ui.max_rect();
