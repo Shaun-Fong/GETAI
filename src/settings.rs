@@ -12,6 +12,25 @@ use crate::widgets::{self, WindowControl};
 
 const WINDOW_W: f32 = 620.0;
 const WINDOW_H: f32 = 520.0;
+const TITLE_H: f32 = 72.0;
+const NAV_W: f32 = 154.0;
+const FOOTER_H: f32 = 72.0;
+const NAV_ITEM_H: f32 = 42.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    General,
+    About,
+}
+
+impl Page {
+    fn label(self) -> &'static str {
+        match self {
+            Self::General => "基本设置",
+            Self::About => "关于",
+        }
+    }
+}
 
 pub fn show(
     ctx: &egui::Context,
@@ -19,6 +38,7 @@ pub fn show(
     settings: &mut Settings,
     branches: &[Branch],
     app_version: &str,
+    page: &mut Page,
 ) {
     if !*open {
         return;
@@ -56,7 +76,15 @@ pub fn show(
             explicit_close = true;
         }
 
-        let result = draw(ui, settings, branches, viewport_id, class, app_version);
+        let result = draw(
+            ui,
+            settings,
+            branches,
+            viewport_id,
+            class,
+            app_version,
+            page,
+        );
         if result {
             explicit_close = true;
         }
@@ -85,14 +113,17 @@ fn draw(
     viewport_id: ViewportId,
     class: ViewportClass,
     app_version: &str,
+    page: &mut Page,
 ) -> bool {
     let full = ui.max_rect();
     let painter = ui.painter().with_clip_rect(full);
     painter.rect_filled(full, 0.0, theme::bg());
 
     // A frameless titlebar with the same quiet chrome as the main window.
-    let drag_rect =
-        Rect::from_min_max(full.min, Pos2::new(full.right() - 110.0, full.top() + 72.0));
+    let drag_rect = Rect::from_min_max(
+        full.min,
+        Pos2::new(full.right() - 110.0, full.top() + TITLE_H),
+    );
     let drag = ui.interact(
         drag_rect,
         Id::new("vic-settings-drag"),
@@ -146,17 +177,166 @@ fn draw(
 
     painter.line_segment(
         [
-            Pos2::new(full.left(), full.top() + 72.0),
-            Pos2::new(full.right(), full.top() + 72.0),
+            Pos2::new(full.left(), full.top() + TITLE_H),
+            Pos2::new(full.right(), full.top() + TITLE_H),
         ],
         Stroke::new(1.0, theme::border_soft()),
     );
 
-    let left = full.left() + 24.0;
-    let right = full.right() - 24.0;
-    let section_y = full.top() + 97.0;
+    let footer_top = full.bottom() - FOOTER_H;
+    let body_rect = Rect::from_min_max(
+        Pos2::new(full.left(), full.top() + TITLE_H + 1.0),
+        Pos2::new(full.right(), footer_top),
+    );
+    let nav_rect = Rect::from_min_max(
+        body_rect.min,
+        Pos2::new(full.left() + NAV_W, body_rect.bottom()),
+    );
+    let content_rect = Rect::from_min_max(
+        Pos2::new(nav_rect.right() + 26.0, body_rect.top()),
+        Pos2::new(full.right() - 30.0, body_rect.bottom()),
+    );
+
+    painter.line_segment(
+        [
+            Pos2::new(nav_rect.right() + 0.5, body_rect.top()),
+            Pos2::new(nav_rect.right() + 0.5, body_rect.bottom()),
+        ],
+        Stroke::new(1.0, theme::border_soft()),
+    );
+
+    draw_navigation(ui, &painter, nav_rect, page);
+
+    match *page {
+        Page::General => draw_general(ui, &painter, content_rect, settings),
+        Page::About => draw_about(&painter, content_rect, app_version),
+    }
+
+    if draw_footer(ui, &painter, full, footer_top, branches, settings) {
+        return true;
+    }
+
+    painter.rect_stroke(
+        full.shrink(0.5),
+        CornerRadius::ZERO,
+        Stroke::new(1.0, theme::border()),
+        StrokeKind::Inside,
+    );
+    false
+}
+
+fn draw_navigation(ui: &mut Ui, painter: &egui::Painter, nav_rect: Rect, page: &mut Page) {
+    let items = [Page::General, Page::About];
+    let left = nav_rect.left() + 16.0;
+    let width = nav_rect.width() - 32.0;
+    let mut top = nav_rect.top() + 22.0;
+
     spaced_text(
-        &painter,
+        painter,
+        Pos2::new(left, top - 14.0),
+        Align2::LEFT_CENTER,
+        "偏好设置",
+        theme::strong(7.0),
+        theme::text_faint(),
+        1.0,
+    );
+
+    for item in items {
+        let rect = Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, NAV_ITEM_H));
+        let response = ui.interact(
+            rect,
+            Id::new(("vic-settings-tab", item.label())),
+            Sense::click(),
+        );
+        let selected = *page == item;
+        let hovered = response.hovered();
+
+        if selected {
+            painter.rect_filled(rect, 6.0, theme::surface_selected());
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(rect.left(), rect.center().y - 9.0),
+                    Vec2::new(2.0, 18.0),
+                ),
+                1.0,
+                theme::accent(),
+            );
+        } else if hovered {
+            painter.rect_filled(rect, 6.0, theme::surface_hover());
+        }
+
+        if hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+
+        let color = if selected {
+            theme::text()
+        } else {
+            theme::text_secondary()
+        };
+        let icon_center = Pos2::new(rect.left() + 16.0, rect.center().y);
+        draw_nav_icon(
+            painter,
+            icon_center,
+            item,
+            if selected {
+                theme::accent()
+            } else {
+                theme::text_muted()
+            },
+        );
+        painter.text(
+            Pos2::new(rect.left() + 32.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            item.label(),
+            if selected {
+                theme::strong(10.5)
+            } else {
+                theme::regular(10.5)
+            },
+            color,
+        );
+
+        if response.clicked() {
+            *page = item;
+        }
+        top += NAV_ITEM_H + 4.0;
+    }
+}
+
+fn draw_nav_icon(painter: &egui::Painter, center: Pos2, page: Page, color: Color32) {
+    match page {
+        Page::General => {
+            for (i, knob) in [-3.5_f32, 1.0, 4.0].iter().enumerate() {
+                let y = center.y + (*knob);
+                painter.line_segment(
+                    [Pos2::new(center.x - 5.5, y), Pos2::new(center.x + 5.5, y)],
+                    Stroke::new(1.0, color),
+                );
+                let knob_x = center.x + [-3.0_f32, 2.0, -1.0][i];
+                painter.circle_filled(Pos2::new(knob_x, y), 1.5, color);
+            }
+        }
+        Page::About => {
+            painter.circle_stroke(center, 6.0, Stroke::new(1.0, color));
+            painter.circle_filled(Pos2::new(center.x, center.y - 2.8), 0.85, color);
+            painter.line_segment(
+                [
+                    Pos2::new(center.x, center.y - 0.6),
+                    Pos2::new(center.x, center.y + 3.0),
+                ],
+                Stroke::new(1.2, color),
+            );
+        }
+    }
+}
+
+fn draw_general(ui: &mut Ui, painter: &egui::Painter, content_rect: Rect, settings: &mut Settings) {
+    let left = content_rect.left();
+    let right = content_rect.right();
+    let section_y = content_rect.top() + 25.0;
+    spaced_text(
+        painter,
         Pos2::new(left, section_y),
         Align2::LEFT_CENTER,
         "常规",
@@ -190,13 +370,13 @@ fn draw(
         ),
         (
             "显示详细日志",
-            "在底部进度条中显示下载与校验的每一步",
+            "记录下载与校验的每一步",
             &mut settings.verbose_logs,
         ),
     ];
 
-    let row_top = full.top() + 116.0;
-    let row_h = 70.0;
+    let row_top = content_rect.top() + 48.0;
+    let row_h = 66.0;
     let row_count = rows.len();
     for (slot, (title, description, value)) in rows.iter_mut().enumerate() {
         let row = Rect::from_min_max(
@@ -215,17 +395,43 @@ fn draw(
         }
     }
 
-    let note_y = full.top() + 418.0;
+    let note_y = row_top + row_count as f32 * row_h + 20.0;
     painter.circle_filled(Pos2::new(left + 2.5, note_y), 2.0, theme::text_faint());
     painter.text(
         Pos2::new(left + 11.0, note_y),
         Align2::LEFT_CENTER,
-        "分支的启动参数在对应分支的“Victory设置”分页中管理。",
+        "分支的启动参数在对应分支的“参数设置”分页中管理。",
         theme::regular(8.5),
         theme::text_faint(),
     );
+}
 
-    let footer_top = full.bottom() - 72.0;
+fn draw_about(painter: &egui::Painter, content_rect: Rect, app_version: &str) {
+    let center = content_rect.center();
+    painter.text(
+        Pos2::new(center.x, center.y - 14.0),
+        Align2::CENTER_CENTER,
+        format!("Vic v{app_version} By ShaunFong"),
+        theme::strong(16.5),
+        theme::text(),
+    );
+    painter.text(
+        Pos2::new(center.x, center.y + 18.0),
+        Align2::CENTER_CENTER,
+        "免费使用，请勿上当受骗 [交流群1128068673]",
+        theme::regular(10.5),
+        theme::text_secondary(),
+    );
+}
+
+fn draw_footer(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    full: Rect,
+    footer_top: f32,
+    branches: &[Branch],
+    settings: &mut Settings,
+) -> bool {
     painter.line_segment(
         [
             Pos2::new(full.left(), footer_top + 0.5),
@@ -234,28 +440,20 @@ fn draw(
         Stroke::new(1.0, theme::border_soft()),
     );
 
-    let vic_rect = painter.text(
-        Pos2::new(left, footer_top + 28.0),
-        Align2::LEFT_CENTER,
-        format!("Vic v{app_version}"),
-        theme::strong(9.5),
-        theme::text_secondary(),
+    painter.circle_filled(
+        Pos2::new(full.left() + 26.0, footer_top + 28.0),
+        2.0,
+        theme::text_faint(),
     );
     painter.text(
-        Pos2::new(vic_rect.right() + 8.0, footer_top + 28.0),
+        Pos2::new(full.left() + 35.0, footer_top + 28.0),
         Align2::LEFT_CENTER,
-        "·  By ShaunFong",
+        format!("已监控 {} 个 Victory 分支", branches.len()),
         theme::regular(8.5),
         theme::text_faint(),
     );
-    painter.text(
-        Pos2::new(left, footer_top + 46.0),
-        Align2::LEFT_CENTER,
-        format!("已监控 {} 个 Victory 分支", branches.len()),
-        theme::regular(8.0),
-        theme::text_faint(),
-    );
 
+    let right = full.right() - 24.0;
     let done_rect = Rect::from_min_size(
         Pos2::new(right - 96.0, footer_top + 19.0),
         Vec2::new(96.0, 34.0),
@@ -268,17 +466,7 @@ fn draw(
     if ghost_button(ui, reset_rect, "恢复默认", "vic-settings-reset").clicked() {
         *settings = Settings::default();
     }
-    if primary_button(ui, done_rect, "完成", "vic-settings-done").clicked() {
-        return true;
-    }
-
-    painter.rect_stroke(
-        full.shrink(0.5),
-        CornerRadius::ZERO,
-        Stroke::new(1.0, theme::border()),
-        StrokeKind::Inside,
-    );
-    false
+    primary_button(ui, done_rect, "完成", "vic-settings-done").clicked()
 }
 
 fn setting_row(
@@ -299,14 +487,14 @@ fn setting_row(
     }
 
     ui.painter().text(
-        Pos2::new(rect.left() + 12.0, rect.top() + 26.0),
+        Pos2::new(rect.left() + 12.0, rect.top() + 24.0),
         Align2::LEFT_CENTER,
         title,
         theme::strong(11.5),
         theme::text_soft(),
     );
     ui.painter().text(
-        Pos2::new(rect.left() + 12.0, rect.top() + 46.0),
+        Pos2::new(rect.left() + 12.0, rect.top() + 44.0),
         Align2::LEFT_CENTER,
         description,
         theme::regular(9.0),

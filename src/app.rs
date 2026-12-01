@@ -20,7 +20,7 @@ use crate::data::{self, ActiveBuild, Branch, Settings};
 use crate::logs::{LogBook, LogLevel};
 use crate::settings;
 use crate::theme;
-use crate::update::{self, CheckOutcome, Release};
+use crate::update::{self, CheckOutcome, CheckResult, Release};
 use crate::widgets::{self, ActionVariant, WindowControl};
 
 const BRANCH_ROW_H: f32 = 72.0;
@@ -66,7 +66,7 @@ impl UpdateState {
 }
 
 enum UpdateMessage {
-    Checked(Result<CheckOutcome, String>),
+    Checked(Result<CheckResult, String>),
     Progress(f32),
     Downloaded(Result<PathBuf, String>),
 }
@@ -87,7 +87,11 @@ pub struct VicApp {
     update_state: UpdateState,
     update_rx: Option<Receiver<UpdateMessage>>,
     settings_open: bool,
+    settings_page: settings::Page,
     settings: Settings,
+    announcement_open: bool,
+    announcement_seen: bool,
+    announcement_text: String,
     light_theme: bool,
     logs: LogBook,
 }
@@ -112,7 +116,11 @@ impl VicApp {
             update_state: UpdateState::Idle,
             update_rx: None,
             settings_open: false,
+            settings_page: settings::Page::General,
             settings: Settings::default(),
+            announcement_open: false,
+            announcement_seen: false,
+            announcement_text: String::new(),
             light_theme: false,
             logs,
         };
@@ -238,27 +246,39 @@ impl VicApp {
             UpdateMessage::Checked(result) => {
                 self.update_rx = None;
                 match result {
-                    Ok(CheckOutcome::NoRelease) => {
-                        self.update_state = UpdateState::Idle;
-                        self.logs
-                            .push(LogLevel::Info, "UPDATE", "暂未发现已发布的启动器版本");
-                    }
-                    Ok(CheckOutcome::UpToDate) => {
-                        self.update_state = UpdateState::Idle;
-                        self.logs.push(
-                            LogLevel::Success,
-                            "UPDATE",
-                            format!("启动器已是最新版本 v{}", update::CURRENT_VERSION),
-                        );
-                    }
-                    Ok(CheckOutcome::Available(release)) => {
-                        let version = release.version.to_string();
-                        self.update_state = UpdateState::Available(release);
-                        self.logs.push(
-                            LogLevel::Info,
-                            "UPDATE",
-                            format!("发现启动器新版本 v{version}"),
-                        );
+                    Ok(result) => {
+                        let CheckResult {
+                            outcome,
+                            announcement,
+                        } = result;
+                        match outcome {
+                            CheckOutcome::NoRelease => {
+                                self.update_state = UpdateState::Idle;
+                                self.logs.push(
+                                    LogLevel::Info,
+                                    "UPDATE",
+                                    "暂未发现已发布的启动器版本",
+                                );
+                            }
+                            CheckOutcome::UpToDate => {
+                                self.update_state = UpdateState::Idle;
+                                self.logs.push(
+                                    LogLevel::Success,
+                                    "UPDATE",
+                                    format!("启动器已是最新版本 v{}", update::CURRENT_VERSION),
+                                );
+                            }
+                            CheckOutcome::Available(release) => {
+                                let version = release.version.to_string();
+                                self.update_state = UpdateState::Available(release);
+                                self.logs.push(
+                                    LogLevel::Info,
+                                    "UPDATE",
+                                    format!("发现启动器新版本 v{version}"),
+                                );
+                            }
+                        }
+                        self.present_announcement(announcement);
                     }
                     Err(error) => {
                         self.update_state = UpdateState::Failed;
@@ -395,6 +415,24 @@ impl VicApp {
         ctx.request_repaint();
     }
 
+    fn present_announcement(&mut self, announcement: Option<String>) {
+        if self.announcement_seen {
+            return;
+        }
+        let Some(text) = announcement else {
+            return;
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+
+        self.announcement_seen = true;
+        self.announcement_text = text.to_owned();
+        self.announcement_open = true;
+        self.logs.push(LogLevel::Info, "UPDATE", "已收到发布公告");
+    }
+
     fn handle_update_button(&mut self, ctx: &egui::Context) {
         match self.update_state.clone() {
             UpdateState::Downloading { .. } => self.cancel_update(ctx),
@@ -441,7 +479,7 @@ impl VicApp {
             &painter,
             Pos2::new(rect.left() + 24.0, heading_y),
             Align2::LEFT_CENTER,
-            "VICTORY 分支",
+            "可用分支",
             theme::strong(8.5),
             theme::text_muted(),
             1.15,
@@ -758,7 +796,7 @@ impl VicApp {
             Pos2::new(x + 46.0 + 30.0, rect.top() + 126.0),
             Vec2::new(104.0, 46.0),
         );
-        if widgets::tab(ui, settings_rect, "Victory设置", self.tab == Tab::Settings).clicked() {
+        if widgets::tab(ui, settings_rect, "参数设置", self.tab == Tab::Settings).clicked() {
             tab_request = Some(Tab::Settings);
         }
         let logs_rect = Rect::from_min_size(
@@ -1665,7 +1703,9 @@ impl eframe::App for VicApp {
             &mut self.settings,
             &self.branches,
             update::CURRENT_VERSION,
+            &mut self.settings_page,
         );
+        crate::announcement::show(&ctx, &mut self.announcement_open, &self.announcement_text);
     }
 }
 

@@ -94,6 +94,7 @@ def make_manifest(
     version: str,
     tag: str,
     assets: dict[str, Path],
+    announcement: str = "",
     previous_packages: list[dict[str, Any]] | None = None,
     packages: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
@@ -104,6 +105,7 @@ def make_manifest(
         .replace(microsecond=0)
         .isoformat()
         .replace("+00:00", "Z"),
+        "announcement": announcement.strip().lstrip("\ufeff"),
         "launcher": build_launcher_entry(tag, version, assets),
         "packages": merge_packages(previous_packages or [], packages or []),
     }

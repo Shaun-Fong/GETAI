@@ -143,6 +143,10 @@ jobs:
       - name: Generate info.json
         run: |
           set -euo pipefail
+          ANNOUNCEMENT_ARGS=()
+          if [ -f announcement.txt ]; then
+            ANNOUNCEMENT_ARGS=(--announcement-file announcement.txt)
+          fi
           python scripts/release_info.py \
             --version "${{ needs.prepare.outputs.version }}" \
             --tag "${{ needs.prepare.outputs.tag }}" \
@@ -150,6 +154,7 @@ jobs:
             --asset linux-x86_64=dist/vic-linux-x86_64 \
             --asset macos-aarch64=dist/vic-macos-aarch64 \
             --asset macos-x86_64=dist/vic-macos-x86_64 \
+            "${ANNOUNCEMENT_ARGS[@]}" \
             --previous previous/info.json \
             --output dist/info.json
           chmod +x dist/vic-linux-x86_64 dist/vic-macos-aarch64 dist/vic-macos-x86_64

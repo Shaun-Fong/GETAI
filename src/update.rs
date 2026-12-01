@@ -123,10 +123,20 @@ pub enum CheckOutcome {
     Available(Release),
 }
 
+/// The result of one manifest check. The announcement is independent of
+/// whether a launcher update is available.
+#[derive(Debug)]
+pub struct CheckResult {
+    pub outcome: CheckOutcome,
+    pub announcement: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct InfoFile {
     schema: u32,
     launcher: LauncherInfo,
+    #[serde(default)]
+    announcement: String,
 }
 
 #[derive(Deserialize)]
@@ -144,7 +154,7 @@ struct DownloadEntry {
     size: Option<u64>,
 }
 
-pub fn check_latest() -> Result<CheckOutcome, String> {
+pub fn check_latest() -> Result<CheckResult, String> {
     let current = Version::parse(CURRENT_VERSION)
         .map_err(|error| format!("当前启动器版本号无效：{error}"))?;
     let url = info_url();
@@ -157,7 +167,12 @@ pub fn check_latest() -> Result<CheckOutcome, String> {
         .call()
     {
         Ok(response) => response,
-        Err(ureq::Error::StatusCode(404)) => return Ok(CheckOutcome::NoRelease),
+        Err(ureq::Error::StatusCode(404)) => {
+            return Ok(CheckResult {
+                outcome: CheckOutcome::NoRelease,
+                announcement: None,
+            });
+        }
         Err(error) => return Err(format!("获取更新信息失败：{error}")),
     };
 
@@ -169,7 +184,7 @@ pub fn check_latest() -> Result<CheckOutcome, String> {
     parse_latest(&body, &current)
 }
 
-fn parse_latest(body: &str, current: &Version) -> Result<CheckOutcome, String> {
+fn parse_latest(body: &str, current: &Version) -> Result<CheckResult, String> {
     let info: InfoFile =
         serde_json::from_str(body).map_err(|error| format!("更新信息格式错误：{error}"))?;
 
@@ -180,10 +195,14 @@ fn parse_latest(body: &str, current: &Version) -> Result<CheckOutcome, String> {
         ));
     }
 
+    let announcement = normalize_announcement(&info.announcement);
     let latest = Version::parse(&info.launcher.version)
         .map_err(|error| format!("更新信息中的版本号无效：{error}"))?;
     if latest <= *current {
-        return Ok(CheckOutcome::UpToDate);
+        return Ok(CheckResult {
+            outcome: CheckOutcome::UpToDate,
+            announcement,
+        });
     }
 
     let platform = platform_key().ok_or_else(|| "当前系统或架构暂不支持自动更新".to_owned())?;
@@ -206,14 +225,32 @@ fn parse_latest(body: &str, current: &Version) -> Result<CheckOutcome, String> {
         }
     }
 
-    Ok(CheckOutcome::Available(Release {
-        version: latest,
-        platform,
-        proxied_url: proxy_url(&url),
-        url,
-        sha256,
-        size: entry.size,
-    }))
+    Ok(CheckResult {
+        outcome: CheckOutcome::Available(Release {
+            version: latest,
+            platform,
+            proxied_url: proxy_url(&url),
+            url,
+            sha256,
+            size: entry.size,
+        }),
+        announcement,
+    })
+}
+
+fn normalize_announcement(raw: &str) -> Option<String> {
+    let text = raw
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim()
+        .trim_start_matches('\u{feff}')
+        .trim()
+        .to_owned();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
 }
 
 pub fn platform_key() -> Option<&'static str> {
@@ -649,6 +686,7 @@ mod tests {
         );
         let body = serde_json::json!({
             "schema": 1,
+            "announcement": "  本周更新维护公告\n第二行  ",
             "launcher": {
                 "version": "2026.12.1.0",
                 "files": files
@@ -656,7 +694,11 @@ mod tests {
         })
         .to_string();
 
-        let outcome = parse_latest(&body, &current("1.0.0")).unwrap();
+        let result = parse_latest(&body, &current("1.0.0")).unwrap();
+        let CheckResult {
+            outcome,
+            announcement,
+        } = result;
         let CheckOutcome::Available(release) = outcome else {
             panic!("expected an available release");
         };
@@ -665,6 +707,7 @@ mod tests {
         assert_eq!(release.platform, platform);
         assert_eq!(release.size, Some(42));
         assert!(release.proxied_url.starts_with(PROXY_PREFIX));
+        assert_eq!(announcement.as_deref(), Some("本周更新维护公告\n第二行"));
     }
 
     #[test]
@@ -686,10 +729,40 @@ mod tests {
         })
         .to_string();
 
-        assert!(matches!(
-            parse_latest(&body, &current("1.0.0")).unwrap(),
-            CheckOutcome::UpToDate
-        ));
+        let result = parse_latest(&body, &current("1.0.0")).unwrap();
+        assert!(matches!(result.outcome, CheckOutcome::UpToDate));
+        assert_eq!(result.announcement, None);
+    }
+
+    #[test]
+    fn announcement_is_optional_and_empty_values_are_ignored() {
+        let platform = platform_key().expect("test platform should be supported");
+        let mut files = serde_json::Map::new();
+        files.insert(
+            platform.to_owned(),
+            serde_json::json!({
+                "url": "https://github.com/Shaun-Fong/Vic/releases/download/v1.0.0/vic-test.exe"
+            }),
+        );
+
+        for announcement in [
+            serde_json::Value::Null,
+            serde_json::json!(""),
+            serde_json::json!("  \n "),
+        ] {
+            let mut body = serde_json::json!({
+                "schema": 1,
+                "launcher": {
+                    "version": "1.0.0",
+                    "files": files.clone()
+                }
+            });
+            if !announcement.is_null() {
+                body["announcement"] = announcement;
+            }
+            let result = parse_latest(&body.to_string(), &current("1.0.0")).unwrap();
+            assert_eq!(result.announcement, None);
+        }
     }
 
     #[test]

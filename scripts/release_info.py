@@ -40,6 +40,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="launcher asset; provide all four platforms",
     )
     parser.add_argument(
+        "--announcement",
+        default="",
+        help="announcement text shown by the launcher; empty means no popup",
+    )
+    parser.add_argument(
+        "--announcement-file",
+        type=Path,
+        help="read announcement text from this UTF-8 file",
+    )
+    parser.add_argument(
         "--previous",
         type=Path,
         default=Path("previous/info.json"),
@@ -72,6 +82,16 @@ def main() -> int:
     if unknown:
         parser.error(f"unexpected launcher platform(s): {', '.join(unknown)}")
 
+    if args.announcement and args.announcement_file:
+        parser.error("use either --announcement or --announcement-file, not both")
+
+    announcement = args.announcement
+    if args.announcement_file:
+        try:
+            announcement = args.announcement_file.read_text(encoding="utf-8-sig")
+        except OSError as error:
+            parser.error(f"cannot read announcement file: {error}")
+
     previous = load_previous(args.previous)
     previous_packages = previous.get("packages", [])
     if not isinstance(previous_packages, list):
@@ -82,6 +102,7 @@ def main() -> int:
             version=args.version,
             tag=args.tag,
             assets=assets,
+            announcement=announcement,
             previous_packages=previous_packages,
         )
         write_manifest(args.output, manifest)
@@ -90,6 +111,7 @@ def main() -> int:
 
     print(f"Wrote {args.output}")
     print(f"  release: {manifest['release']}")
+    print(f"  announcement: {len(manifest['announcement'])} chars")
     print(f"  launcher files: {len(manifest['launcher']['files'])}")
     print(f"  catalogue packages: {len(manifest['packages'])}")
     for platform, entry in manifest["launcher"]["files"].items():
