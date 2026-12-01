@@ -165,7 +165,7 @@ mod tests {
             "version": "2026.12.1.0-dev.1",
             "built_at": "2026-12-01T15:00:00Z",
             "asset": {
-                "url": "https://github.com/Shaun-Fong/Vic/releases/download/dev/victory.exe",
+                "url": "https://github.com/Shaun-Fong/GETAI/releases/download/dev/victory.exe",
                 "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "size": 14499032
             },

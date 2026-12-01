@@ -505,7 +505,7 @@ mod tests {
             "owner": "trustno1-coder",
             "repo": "VIctory-NVIDIA",
             "version": "2026.12.1.0-dev.1",
-            "asset": {"url": "https://github.com/Shaun-Fong/Vic/releases/download/dev/victory.exe"},
+            "asset": {"url": "https://github.com/Shaun-Fong/GETAI/releases/download/dev/victory.exe"},
             "launch": {
                 "executable": "victory.exe",
                 "game": {"label": "GTA VI", "file_name": "game_scarlett_master.exe"},

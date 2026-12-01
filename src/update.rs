@@ -28,10 +28,10 @@ pub const CURRENT_VERSION: &str = match option_env!("VIC_VERSION") {
 };
 
 const STABLE_INFO_URL: &str =
-    "https://gh-proxy.org/https://github.com/Shaun-Fong/Vic/releases/latest/download/info.json";
+    "https://gh-proxy.org/https://github.com/Shaun-Fong/GETAI/releases/latest/download/info.json";
 const DEV_INFO_URL: &str =
-    "https://gh-proxy.org/https://github.com/Shaun-Fong/Vic/releases/download/dev/info.json";
-const RELEASE_PREFIX: &str = "https://github.com/Shaun-Fong/Vic/releases/download/";
+    "https://gh-proxy.org/https://github.com/Shaun-Fong/GETAI/releases/download/dev/info.json";
+const RELEASE_PREFIX: &str = "https://github.com/Shaun-Fong/GETAI/releases/download/";
 const PROXY_PREFIX: &str = "https://gh-proxy.org/";
 const USER_AGENT: &str = concat!("Vic-Updater/", env!("CARGO_PKG_VERSION"));
 const INFO_SCHEMA: u32 = 2;
@@ -879,7 +879,7 @@ mod tests {
 
     #[test]
     fn proxy_url_is_added_only_once() {
-        let url = "https://github.com/Shaun-Fong/Vic/releases/download/v1/vic.exe";
+        let url = "https://github.com/Shaun-Fong/GETAI/releases/download/v1/vic.exe";
         let proxied = proxy_url(url);
         assert_eq!(proxied, format!("https://gh-proxy.org/{url}"));
         assert_eq!(proxy_url(&proxied), proxied);
@@ -892,7 +892,7 @@ mod tests {
         files.insert(
             platform.to_owned(),
             serde_json::json!({
-                "url": "https://github.com/Shaun-Fong/Vic/releases/download/v2026.12.1.0/vic-test.exe",
+                "url": "https://github.com/Shaun-Fong/GETAI/releases/download/v2026.12.1.0/vic-test.exe",
                 "sha256": "a".repeat(64),
                 "size": 42
             }),
@@ -932,7 +932,7 @@ mod tests {
         files.insert(
             platform.to_owned(),
             serde_json::json!({
-                "url": "https://github.com/Shaun-Fong/Vic/releases/download/v1.0.0/vic-test.exe"
+                "url": "https://github.com/Shaun-Fong/GETAI/releases/download/v1.0.0/vic-test.exe"
             }),
         );
         let body = serde_json::json!({
@@ -957,7 +957,7 @@ mod tests {
         files.insert(
             platform.to_owned(),
             serde_json::json!({
-                "url": "https://github.com/Shaun-Fong/Vic/releases/download/v1.0.0/vic-test.exe"
+                "url": "https://github.com/Shaun-Fong/GETAI/releases/download/v1.0.0/vic-test.exe"
             }),
         );
 

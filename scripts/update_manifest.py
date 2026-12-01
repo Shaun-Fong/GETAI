@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-REPO = "Shaun-Fong/Vic"
+REPO = "Shaun-Fong/GETAI"
 RELEASE_PREFIX = f"https://github.com/{REPO}/releases/download"
 SCHEMA = 2
 CHANNELS = ("stable", "dev")
