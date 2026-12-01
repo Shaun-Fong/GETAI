@@ -28,6 +28,12 @@ env:
   NV_BRANCH: main
   FOX_REPO: readmet3xt-lab/foxhound
   FOX_BRANCH: main
+  REV_REPO: ReTerryDavis/ReVIctory
+  REV_BRANCH: main
+  VAMD_REPO: eikkapine/victory-amd
+  VAMD_BRANCH: main
+  MANDY_REPO: ProjectLeonida/mandy
+  MANDY_BRANCH: main
   VIC_DEV_BRANCH: dev
 
 jobs:
@@ -42,6 +48,9 @@ jobs:
       fingerprint: ${{ steps.release.outputs.fingerprint }}
       source_commit: ${{ steps.release.outputs.source_commit }}
       fox_sha: ${{ steps.refs.outputs.fox_sha }}
+      rev_sha: ${{ steps.refs.outputs.rev_sha }}
+      vamd_sha: ${{ steps.refs.outputs.vamd_sha }}
+      mandy_sha: ${{ steps.refs.outputs.mandy_sha }}
       vic_commit: ${{ steps.release.outputs.vic_commit }}
       previous_tag: ${{ steps.release.outputs.previous_tag }}
       prerelease: ${{ steps.release.outputs.prerelease }}
@@ -120,14 +129,23 @@ jobs:
           set -euo pipefail
           DEV_SHA=$(git rev-parse HEAD)
           FOX_SHA=$(git ls-remote "https://github.com/${FOX_REPO}.git" "refs/heads/${FOX_BRANCH}" | cut -f1)
-          if [ -z "$DEV_SHA" ] || [ -z "$FOX_SHA" ]; then
-            echo "::error::Could not resolve Vic dev or Foxhound source commits"
+          REV_SHA=$(git ls-remote "https://github.com/${REV_REPO}.git" "refs/heads/${REV_BRANCH}" | cut -f1)
+          VAMD_SHA=$(git ls-remote "https://github.com/${VAMD_REPO}.git" "refs/heads/${VAMD_BRANCH}" | cut -f1)
+          MANDY_SHA=$(git ls-remote "https://github.com/${MANDY_REPO}.git" "refs/heads/${MANDY_BRANCH}" | cut -f1)
+          if [ -z "$DEV_SHA" ] || [ -z "$FOX_SHA" ] || [ -z "$REV_SHA" ] || [ -z "$VAMD_SHA" ] || [ -z "$MANDY_SHA" ]; then
+            echo "::error::Could not resolve all source commits"
             exit 1
           fi
           printf 'dev_sha=%s\n' "$DEV_SHA" >> "$GITHUB_OUTPUT"
           printf 'fox_sha=%s\n' "$FOX_SHA" >> "$GITHUB_OUTPUT"
+          printf 'rev_sha=%s\n' "$REV_SHA" >> "$GITHUB_OUTPUT"
+          printf 'vamd_sha=%s\n' "$VAMD_SHA" >> "$GITHUB_OUTPUT"
+          printf 'mandy_sha=%s\n' "$MANDY_SHA" >> "$GITHUB_OUTPUT"
           echo "Vic dev: $DEV_SHA"
           echo "Foxhound: $FOX_SHA"
+          echo "ReVIctory: $REV_SHA"
+          echo "victory-amd: $VAMD_SHA"
+          echo "Mandy: $MANDY_SHA"
 
       - name: Fetch previous dev catalogue
         env:
@@ -151,6 +169,9 @@ jobs:
           FORCE: ${{ inputs.force }}
           DEV_SHA: ${{ steps.refs.outputs.dev_sha }}
           FOX_SHA: ${{ steps.refs.outputs.fox_sha }}
+          REV_SHA: ${{ steps.refs.outputs.rev_sha }}
+          VAMD_SHA: ${{ steps.refs.outputs.vamd_sha }}
+          MANDY_SHA: ${{ steps.refs.outputs.mandy_sha }}
         run: |
           set -euo pipefail
           TODAY=$(TZ=Asia/Shanghai date +%Y.%-m.%-d)
@@ -195,8 +216,11 @@ jobs:
           else
             SPEC_NV=$(sha256sum release/victory-nvidia.json | cut -d' ' -f1)
             SPEC_FOX=$(sha256sum release/victory-foxhound.json | cut -d' ' -f1)
+            SPEC_REV=$(sha256sum release/victory-revictory.json | cut -d' ' -f1)
+            SPEC_VAMD=$(sha256sum release/victory-victory-amd.json | cut -d' ' -f1)
+            SPEC_MANDY=$(sha256sum release/victory-mandy.json | cut -d' ' -f1)
             SCRIPT_HASH=$(cat scripts/update_manifest.py scripts/release_info.py Cargo.lock | sha256sum | cut -d' ' -f1)
-            FINGERPRINT=$(printf '%s\n' "$DEV_SHA" "$FOX_SHA" "$SPEC_NV" "$SPEC_FOX" "$SCRIPT_HASH" | sha256sum | cut -d' ' -f1)
+            FINGERPRINT=$(printf '%s\n' "$DEV_SHA" "$FOX_SHA" "$REV_SHA" "$VAMD_SHA" "$MANDY_SHA" "$SPEC_NV" "$SPEC_FOX" "$SPEC_REV" "$SPEC_VAMD" "$SPEC_MANDY" "$SCRIPT_HASH" | sha256sum | cut -d' ' -f1)
             SKIP="false"
             if [ "${FORCE:-false}" != "true" ] && [ "$FINGERPRINT" = "$PREV_FP" ]; then
               SKIP="true"
@@ -382,12 +406,216 @@ jobs:
           path: dist/vic-foxhound-runtime.zip
           if-no-files-found: error
 
+  build-victory-revictory:
+    name: Build ReVIctory
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out ReVIctory
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.REV_REPO }}
+          ref: ${{ needs.prepare.outputs.rev_sha }}
+          path: revictory
+      - name: Check out Vic runtime scripts
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ needs.prepare.outputs.vic_commit }}
+          path: vic-source
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: revictory
+      - name: Build ReVIctory
+        working-directory: revictory
+        run: cargo build --locked --release -p victory
+      - name: Smoke test launcher
+        working-directory: revictory
+        shell: pwsh
+        run: |
+          $bytes = [IO.File]::ReadAllBytes("target\release\victory.exe")
+          if ($bytes.Length -lt 1024) { throw "victory.exe is unexpectedly small" }
+          .\target\release\victory.exe run --help | Out-Host
+      - name: Bundle ReVIctory runtime files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'dist\stage-revictory'
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          & .\vic-source\scripts\runtime\get-d3d12.ps1 -To (Join-Path $stage 'D3D12')
+          & .\vic-source\scripts\runtime\get-amd-fsr.ps1 -To (Join-Path $stage 'fidelityfx')
+          Copy-Item .\revictory\target\release\victory.exe (Join-Path $stage 'vic-revictory-victory.exe')
+          Copy-Item .\revictory\LICENSE (Join-Path $stage 'REVICTORY-LICENSE.txt') -ErrorAction SilentlyContinue
+          @"
+          ReVIctory runtime package
+          ========================
+          ReVIctory source: https://github.com/$env:REV_REPO
+          ReVIctory commit: ${{ needs.prepare.outputs.rev_sha }}
+          Built by Vic: ${{ needs.prepare.outputs.version }}
+          "@ | Set-Content (Join-Path $stage 'RUNTIME-README.txt') -Encoding utf8
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'dist\vic-revictory-runtime.zip'
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+          $size = (Get-Item $zip).Length
+          if ($size -lt 5MB) { throw "ReVIctory archive is unexpectedly small: $size bytes" }
+          Write-Host ("ReVIctory archive: {0:N1} MB" -f ($size / 1MB))
+      - name: Upload release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-victory-revictory
+          path: dist/vic-revictory-runtime.zip
+          if-no-files-found: error
+
+  build-victory-amd-package:
+    name: Build victory-amd
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out victory-amd
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.VAMD_REPO }}
+          ref: ${{ needs.prepare.outputs.vamd_sha }}
+          path: victory-amd
+      - name: Check out Vic runtime scripts
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ needs.prepare.outputs.vic_commit }}
+          path: vic-source
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: victory-amd
+      - name: Build victory-amd
+        working-directory: victory-amd
+        run: cargo build --locked --release -p victory
+      - name: Smoke test launcher
+        working-directory: victory-amd
+        shell: pwsh
+        run: |
+          $bytes = [IO.File]::ReadAllBytes("target\release\victory.exe")
+          if ($bytes.Length -lt 1024) { throw "victory.exe is unexpectedly small" }
+          .\target\release\victory.exe run --help | Out-Host
+      - name: Bundle victory-amd runtime files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'dist\stage-victory-amd'
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          & .\vic-source\scripts\runtime\get-d3d12.ps1 -To (Join-Path $stage 'D3D12')
+          & .\vic-source\scripts\runtime\get-amd-fsr.ps1 -To (Join-Path $stage 'fidelityfx')
+          Copy-Item .\victory-amd\target\release\victory.exe (Join-Path $stage 'vic-victory-amd-victory.exe')
+          Copy-Item .\victory-amd\LICENSE (Join-Path $stage 'VICTORY-AMD-LICENSE.txt') -ErrorAction SilentlyContinue
+          @"
+          victory-amd runtime package
+          ==========================
+          victory-amd source: https://github.com/$env:VAMD_REPO
+          victory-amd commit: ${{ needs.prepare.outputs.vamd_sha }}
+          Built by Vic: ${{ needs.prepare.outputs.version }}
+          "@ | Set-Content (Join-Path $stage 'RUNTIME-README.txt') -Encoding utf8
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'dist\vic-victory-amd-runtime.zip'
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+          $size = (Get-Item $zip).Length
+          if ($size -lt 5MB) { throw "victory-amd archive is unexpectedly small: $size bytes" }
+          Write-Host ("victory-amd archive: {0:N1} MB" -f ($size / 1MB))
+      - name: Upload release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-victory-amd
+          path: dist/vic-victory-amd-runtime.zip
+          if-no-files-found: error
+
+  build-victory-mandy:
+    name: Build Mandy
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out Mandy
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.MANDY_REPO }}
+          ref: ${{ needs.prepare.outputs.mandy_sha }}
+          path: mandy
+      - name: Check out Vic runtime scripts
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ needs.prepare.outputs.vic_commit }}
+          path: vic-source
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: mandy/d3d12
+      - name: Build Mandy
+        working-directory: mandy/d3d12
+        run: cargo build --locked --release -p leonida
+      - name: Smoke test launcher
+        working-directory: mandy/d3d12
+        shell: pwsh
+        run: |
+          $bytes = [IO.File]::ReadAllBytes("target\release\leonida.exe")
+          if ($bytes.Length -lt 1024) { throw "leonida.exe is unexpectedly small" }
+          .\target\release\leonida.exe run --help | Out-Host
+      - name: Bundle Mandy runtime files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'dist\stage-mandy'
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          & .\vic-source\scripts\runtime\get-d3d12.ps1 -To (Join-Path $stage 'D3D12')
+          & .\vic-source\scripts\runtime\get-nvidia-sdks.ps1 -To (Join-Path $stage 'nvidia-sdk')
+          & .\vic-source\scripts\runtime\get-amd-fsr.ps1 -To (Join-Path $stage 'fidelityfx')
+          Copy-Item .\mandy\d3d12\target\release\leonida.exe (Join-Path $stage 'vic-mandy-leonida.exe')
+          Copy-Item .\mandy\LICENSE (Join-Path $stage 'MANDY-LICENSE.txt') -ErrorAction SilentlyContinue
+          @"
+          Mandy runtime package
+          =====================
+          Mandy source: https://github.com/$env:MANDY_REPO
+          Mandy commit: ${{ needs.prepare.outputs.mandy_sha }}
+          Built by Vic: ${{ needs.prepare.outputs.version }}
+          First start may translate shaders for several minutes.
+          "@ | Set-Content (Join-Path $stage 'RUNTIME-README.txt') -Encoding utf8
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'dist\vic-mandy-runtime.zip'
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+          $size = (Get-Item $zip).Length
+          if ($size -lt 50MB) { throw "Mandy archive is unexpectedly small: $size bytes" }
+          Write-Host ("Mandy archive: {0:N1} MB" -f ($size / 1MB))
+      - name: Upload release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-victory-mandy
+          path: dist/vic-mandy-runtime.zip
+          if-no-files-found: error
+
+
   publish-dev:
     name: Publish dev
     needs:
       - prepare
       - build-vic
       - build-victory-foxhound
+      - build-victory-revictory
+      - build-victory-amd-package
+      - build-victory-mandy
     if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -424,6 +652,9 @@ jobs:
           FINGERPRINT: ${{ needs.prepare.outputs.fingerprint }}
           SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
           FOX_SHA: ${{ needs.prepare.outputs.fox_sha }}
+          REV_SHA: ${{ needs.prepare.outputs.rev_sha }}
+          VAMD_SHA: ${{ needs.prepare.outputs.vamd_sha }}
+          MANDY_SHA: ${{ needs.prepare.outputs.mandy_sha }}
           VIC_COMMIT: ${{ needs.prepare.outputs.vic_commit }}
         run: |
           set -euo pipefail
@@ -442,12 +673,18 @@ jobs:
             --fingerprint "$FINGERPRINT" \
             --source-commit "$SOURCE_COMMIT" \
             --package-source "foxhound=$FOX_SHA" \
+            --package-source "revictory=$REV_SHA" \
+            --package-source "victory-amd=$VAMD_SHA" \
+            --package-source "mandy=$MANDY_SHA" \
             --vic-commit "$VIC_COMMIT" \
             --asset windows-x86_64=dist/vic-windows-x86_64.exe \
             --asset linux-x86_64=dist/vic-linux-x86_64 \
             --asset macos-aarch64=dist/vic-macos-aarch64 \
             --asset macos-x86_64=dist/vic-macos-x86_64 \
             --package release/victory-foxhound.json=dist/vic-foxhound-runtime.zip \
+            --package release/victory-revictory.json=dist/vic-revictory-runtime.zip \
+            --package release/victory-victory-amd.json=dist/vic-victory-amd-runtime.zip \
+            --package release/victory-mandy.json=dist/vic-mandy-runtime.zip \
             "${ANNOUNCEMENT_ARGS[@]}" \
             "${PREVIOUS_ARGS[@]}" \
             --output dist/info.json
@@ -546,6 +783,9 @@ jobs:
             --asset macos-aarch64=dist/vic-macos-aarch64 \
             --asset macos-x86_64=dist/vic-macos-x86_64 \
             --package release/victory-foxhound.json=dist/vic-foxhound-runtime.zip \
+            --package release/victory-revictory.json=dist/vic-revictory-runtime.zip \
+            --package release/victory-victory-amd.json=dist/vic-victory-amd-runtime.zip \
+            --package release/victory-mandy.json=dist/vic-mandy-runtime.zip \
             "${ANNOUNCEMENT_ARGS[@]}" \
             "${PREVIOUS_ARGS[@]}" \
             --output dist/info.json

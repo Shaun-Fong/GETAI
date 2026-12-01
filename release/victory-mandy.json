@@ -1,0 +1,26 @@
+{
+  "id": "mandy",
+  "name": "Mandy",
+  "owner": "ProjectLeonida",
+  "repo": "mandy",
+  "source_commit": "93ffc482146399e629c308003d31ec1b52d2dcb6",
+  "source_branch": "main",
+  "source_url": "https://github.com/ProjectLeonida/mandy",
+  "platform": "windows-x86_64",
+  "license": "GPL-3.0-or-later",
+  "launch": {
+    "executable": "vic-mandy-leonida.exe",
+    "game": {
+      "label": "GTA VI",
+      "file_name": "game_scarlett_master.exe"
+    },
+    "base_args": ["run", "--execute"],
+    "parameters": [],
+    "notes": [
+      "Leonida/Mandy D3D12 runtime.",
+      "Bundled NVIDIA Streamline, AMD FidelityFX and Microsoft D3D12 runtime files.",
+      "First start may translate shaders; this can take several minutes."
+    ]
+  },
+  "tags": ["Win10", "Win11", "N\u5361"]
+}

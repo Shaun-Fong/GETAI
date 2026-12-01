@@ -1,0 +1,25 @@
+{
+  "id": "victory-amd",
+  "name": "victory-amd",
+  "owner": "eikkapine",
+  "repo": "victory-amd",
+  "source_commit": "edddc19439146ba9d255eeb431e6ad40ec840dd3",
+  "source_branch": "main",
+  "source_url": "https://github.com/eikkapine/victory-amd",
+  "platform": "windows-x86_64",
+  "license": "GPL-3.0-or-later",
+  "launch": {
+    "executable": "vic-victory-amd-victory.exe",
+    "game": {
+      "label": "GTA VI",
+      "file_name": "game_scarlett_master.exe"
+    },
+    "base_args": ["run", "--execute"],
+    "parameters": [],
+    "notes": [
+      "AMD-tuned Victory fork.",
+      "Bundled D3D12 and FidelityFX runtime files."
+    ]
+  },
+  "tags": ["Win10", "Win11", "A\u5361"]
+}
