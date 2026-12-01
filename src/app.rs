@@ -3092,10 +3092,19 @@ impl VicApp {
             .as_ref()
             .filter(|path| path.is_file())
             .cloned();
-        let (executable, args) = if let Some(executable) = scanned_exe {
+        let (executable, args, env) = if let Some(executable) = scanned_exe {
+            let package_dir = executable.parent().unwrap_or(&working_dir);
+            let game_dir = game_path.parent().unwrap_or(Path::new(""));
+            let mut env =
+                branch
+                    .launch
+                    .manifest
+                    .environment(package_dir, game_dir, &working_dir, &values);
+            env.entry("VICTORY_GAME_DIR".to_owned())
+                .or_insert_with(|| game_dir.to_string_lossy().into_owned());
             let mut args = branch.launch.manifest.args(&values);
             args.push(game_path.to_string_lossy().into_owned());
-            (executable, args)
+            (executable, args, env)
         } else {
             match packages::launch(&package, &working_dir, &game_path, &values) {
                 Ok(launch) => launch,
@@ -3109,6 +3118,7 @@ impl VicApp {
 
         let mut command = Command::new(&executable);
         command.args(&args);
+        command.envs(&env);
         if let Some(directory) = executable.parent() {
             command.current_dir(directory);
         }

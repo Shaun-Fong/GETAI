@@ -66,6 +66,10 @@ pub struct LaunchManifest {
     pub game: GameSpec,
     #[serde(default)]
     pub base_args: Vec<String>,
+    /// Fixed environment variables, with {package}, {game_dir}, {working_dir},
+    /// {data} and {localappdata} placeholders expanded at launch time.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub parameters: Vec<LaunchParameter>,
     #[serde(default)]
@@ -160,6 +164,12 @@ pub enum ParamApply {
     },
     /// A Victory `--set NAME=VALUE` override, used for the VICTORY_* switches.
     Set { name: String },
+    /// Set an environment variable from this parameter's value.
+    Env { name: String },
+    /// Map each selected value to a set of environment variables.
+    EnvMap {
+        values: BTreeMap<String, BTreeMap<String, String>>,
+    },
 }
 
 fn default_true() -> String {
@@ -196,18 +206,53 @@ impl LaunchManifest {
                     args.push(value);
                 }
                 ParamApply::Set { name } if !value.is_empty() => {
-                    let value = match (&parameter.control, value.as_str()) {
-                        (ParamControl::Toggle { .. }, "true") => "1",
-                        (ParamControl::Toggle { .. }, "false") => "0",
-                        _ => value.as_str(),
-                    };
                     args.push("--set".to_owned());
-                    args.push(format!("{name}={value}"));
+                    args.push(format!("{name}={}", env_value(&parameter.control, &value)));
                 }
                 _ => {}
             }
         }
         args
+    }
+
+    /// Expand the base environment and apply every Env/EnvMap parameter.
+    pub fn environment(
+        &self,
+        package_dir: &Path,
+        game_dir: &Path,
+        working_dir: &Path,
+        values: &BTreeMap<String, String>,
+    ) -> BTreeMap<String, String> {
+        let mut env = BTreeMap::new();
+        for (name, value) in &self.env {
+            env.insert(
+                name.clone(),
+                expand_env(value, package_dir, game_dir, working_dir),
+            );
+        }
+        for parameter in &self.parameters {
+            let value = values
+                .get(&parameter.id)
+                .cloned()
+                .unwrap_or_else(|| default_value(&parameter.control));
+            match &parameter.apply {
+                ParamApply::Env { name } => {
+                    env.insert(name.clone(), env_value(&parameter.control, &value));
+                }
+                ParamApply::EnvMap { values: mapping } => {
+                    if let Some(entries) = mapping.get(&value) {
+                        for (name, entry) in entries {
+                            env.insert(
+                                name.clone(),
+                                expand_env(entry, package_dir, game_dir, working_dir),
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        env
     }
 
     pub fn note(&self) -> String {
@@ -225,6 +270,42 @@ impl LaunchManifest {
             &self.game.label
         }
     }
+}
+
+fn env_value(control: &ParamControl, value: &str) -> String {
+    match (control, value) {
+        (ParamControl::Toggle { .. }, "true") => "1".to_owned(),
+        (ParamControl::Toggle { .. }, "false") => "0".to_owned(),
+        _ => value.to_owned(),
+    }
+}
+
+fn local_data_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    if let Some(path) = std::env::var_os("LOCALAPPDATA") {
+        return PathBuf::from(path);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home).join("Library/Application Support");
+    }
+    if let Some(path) = std::env::var_os("XDG_DATA_HOME") {
+        return PathBuf::from(path);
+    }
+    std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join(".local/share"))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn expand_env(value: &str, package_dir: &Path, game_dir: &Path, working_dir: &Path) -> String {
+    let local = local_data_dir();
+    value
+        .replace("{package_dir}", &package_dir.to_string_lossy())
+        .replace("{package}", &package_dir.to_string_lossy())
+        .replace("{game_dir}", &game_dir.to_string_lossy())
+        .replace("{working_dir}", &working_dir.to_string_lossy())
+        .replace("{localappdata}", &local.to_string_lossy())
+        .replace("{data}", &local.join("victory").to_string_lossy())
 }
 
 fn default_value(control: &ParamControl) -> String {
@@ -504,7 +585,7 @@ pub fn launch(
     working_dir: &Path,
     game: &Path,
     values: &BTreeMap<String, String>,
-) -> Result<(PathBuf, Vec<String>), String> {
+) -> Result<(PathBuf, Vec<String>, BTreeMap<String, String>), String> {
     let executable = package.executable_path(working_dir);
     if !executable.is_file() {
         return Err("当前构建尚未下载".to_owned());
@@ -513,9 +594,16 @@ pub fn launch(
         return Err("请先选择游戏主程序".to_owned());
     }
 
+    let package_dir = executable.parent().unwrap_or(working_dir);
+    let game_dir = game.parent().unwrap_or(Path::new(""));
+    let mut env = package
+        .launch
+        .environment(package_dir, game_dir, working_dir, values);
+    env.entry("VICTORY_GAME_DIR".to_owned())
+        .or_insert_with(|| game_dir.to_string_lossy().into_owned());
     let mut args = package.launch.args(values);
     args.push(game.to_string_lossy().into_owned());
-    Ok((executable, args))
+    Ok((executable, args, env))
 }
 
 pub fn human_size(bytes: u64) -> String {

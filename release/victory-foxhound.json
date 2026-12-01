@@ -1,0 +1,577 @@
+{
+  "id": "foxhound",
+  "name": "Foxhound",
+  "owner": "readmet3xt-lab",
+  "repo": "foxhound",
+  "source_commit": "94c3c5f31748dbe11f7632b6f1e608f6c956a9f9",
+  "source_branch": "main",
+  "source_url": "https://github.com/readmet3xt-lab/foxhound",
+  "platform": "windows-x86_64",
+  "license": "GPL-3.0-or-later",
+  "launch": {
+    "executable": "vic-foxhound-victory.exe",
+    "game": {
+      "label": "GTA VI",
+      "file_name": "game_scarlett_master.exe"
+    },
+    "base_args": [
+      "run",
+      "--execute"
+    ],
+    "env": {
+      "VICTORY_THIN": "1",
+      "VICTORY_JOIN_PARTS": "8",
+      "VICTORY_RELAY": "2",
+      "VICTORY_RELAY_COPY": "1",
+      "VICTORY_WIDE_BACK": "1",
+      "VICTORY_CARD_REHASH_RUNS": "1",
+      "VICTORY_JOIN_COPIES": "1",
+      "VICTORY_CARD_STEPS": "2",
+      "VICTORY_CARD_AWAKE": "1",
+      "VICTORY_CARD_BUFFERS_MIN_KB": "64",
+      "VICTORY_INDIRECT_WINDOW": "1",
+      "VICTORY_INDIRECT_BATCH": "2",
+      "VICTORY_UPLOAD_AHEAD": "1",
+      "VICTORY_SHOW_AFTER": "1",
+      "VICTORY_MAP_THREADS": "1",
+      "VICTORY_WC_NO_BACK": "1",
+      "VICTORY_WC_NO_BACK_MIN_KB": "1024",
+      "VICTORY_SOFT_VIEWS": "copies",
+      "VICTORY_TEXTURE_POOL": "1",
+      "VICTORY_RIPE_BLOCKS": "0",
+      "VICTORY_TEXTURE_NO_WAIT": "1",
+      "VICTORY_TEXTURE_CATCHUP": "0",
+      "VICTORY_TEXTURE_STAGE_MS": "16",
+      "VICTORY_LEVELS_ON_DEMAND": "0",
+      "VICTORY_PRELUDE_UPLOADS": "1",
+      "VICTORY_SHOW_NEW_LATER": "1",
+      "VICTORY_POOL_SMALL": "0",
+      "VICTORY_TABLED_REREAD": "1",
+      "VICTORY_QUEUE_HOST_TEXTURES": "0",
+      "VICTORY_TEXSPK_PASS_MS": "8",
+      "VICTORY_PASSES_HOT": "1",
+      "VICTORY_SUBMIT_SPLIT": "1",
+      "VICTORY_ASK_FIRST": "1",
+      "VICTORY_OFF_LINE": "1",
+      "VICTORY_FAULT_UNLOCKED": "1",
+      "VICTORY_STORE_BESIDE": "1",
+      "VICTORY_GUARD_HOT": "50",
+      "VICTORY_HEAP_SYNC_FIRST": "1",
+      "VICTORY_SYNC_IN_PLACE": "1",
+      "VICTORY_SPANS_QUICK": "1",
+      "VICTORY_SYNC_FINE": "1",
+      "VICTORY_HEAP_SYNC_AT_SUBMIT": "1",
+      "VICTORY_HELPER_PRIORITY": "1",
+      "VICTORY_AMBIENT": "0.8",
+      "VICTORY_AMBIENT_AIR": "1.5",
+      "VICTORY_AMBIENT_SPECULAR": "1",
+      "VICTORY_EARLY_DEPTH": "1",
+      "VICTORY_LEAVE_OUT": "02384a60fda6f2d0,731a39171b568298",
+      "VICTORY_PIPELINE_BOOK": "1",
+      "VICTORY_STREAMLINE_DIR": "{package}/nvidia-sdk/Streamline/bin/x64",
+      "VICTORY_LAUNCHER_KEYS": "1"
+    },
+    "parameters": [
+      {
+        "id": "series",
+        "label": "主机模式",
+        "help": "Series X 为默认；1080p 分辨率请同时选择 Series S 以匹配 Foxhound 启动器行为。",
+        "group": "运行模式",
+        "control": {
+          "kind": "select",
+          "default": "series-x",
+          "choices": [
+            {
+              "label": "Series X",
+              "value": "series-x"
+            },
+            {
+              "label": "Series S",
+              "value": "series-s"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "value",
+          "arg": "--console",
+          "omit": [
+            "series-x"
+          ]
+        }
+      },
+      {
+        "id": "resolution",
+        "label": "输出分辨率",
+        "help": "Foxhound 启动器默认 2560×1440；1080p 需配合 Series S。",
+        "group": "运行模式",
+        "control": {
+          "kind": "select",
+          "default": "1440",
+          "choices": [
+            {
+              "label": "2560 × 1440",
+              "value": "1440"
+            },
+            {
+              "label": "3440 × 1440",
+              "value": "3440"
+            },
+            {
+              "label": "1920 × 1080",
+              "value": "1080"
+            },
+            {
+              "label": "3840 × 2160",
+              "value": "4k"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env_map",
+          "values": {
+            "1440": {
+              "VICTORY_NATIVE_1440P": "1"
+            },
+            "3440": {
+              "VICTORY_NATIVE_ULTRAWIDE": "1"
+            },
+            "1080": {
+              "VICTORY_RENDER_1080P": "1"
+            },
+            "4k": {}
+          }
+        }
+      },
+      {
+        "id": "fps",
+        "label": "帧率",
+        "help": "默认沿用游戏原生 30 fps；40/60 会改写帧间隔。",
+        "group": "运行模式",
+        "control": {
+          "kind": "select",
+          "default": "title",
+          "choices": [
+            {
+              "label": "游戏原生 (30)",
+              "value": "title"
+            },
+            {
+              "label": "40 fps",
+              "value": "40"
+            },
+            {
+              "label": "60 fps",
+              "value": "60"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env_map",
+          "values": {
+            "title": {},
+            "40": {
+              "VICTORY_FRAME_INTERVAL_MS": "25"
+            },
+            "60": {
+              "VICTORY_FRAME_INTERVAL_MS": "16.667"
+            }
+          }
+        }
+      },
+      {
+        "id": "dlss",
+        "label": "DLSS",
+        "help": "Foxhound 默认 Balanced。需要包内的 NVIDIA Streamline。",
+        "group": "画面与帧生成",
+        "control": {
+          "kind": "select",
+          "default": "balanced",
+          "choices": [
+            {
+              "label": "关闭",
+              "value": "off"
+            },
+            {
+              "label": "DLAA",
+              "value": "dlaa"
+            },
+            {
+              "label": "质量",
+              "value": "quality"
+            },
+            {
+              "label": "平衡",
+              "value": "balanced"
+            },
+            {
+              "label": "性能",
+              "value": "performance"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env_map",
+          "values": {
+            "off": {
+              "VICTORY_DLSS": "0",
+              "VICTORY_DLSS_MODE": "off"
+            },
+            "dlaa": {
+              "VICTORY_DLSS": "1",
+              "VICTORY_DLSS_MODE": "dlaa"
+            },
+            "quality": {
+              "VICTORY_DLSS": "1",
+              "VICTORY_DLSS_MODE": "quality"
+            },
+            "balanced": {
+              "VICTORY_DLSS": "1",
+              "VICTORY_DLSS_MODE": "balanced"
+            },
+            "performance": {
+              "VICTORY_DLSS": "1",
+              "VICTORY_DLSS_MODE": "performance"
+            }
+          }
+        }
+      },
+      {
+        "id": "framegen",
+        "label": "帧生成",
+        "help": "默认关闭；1 为 DLSS 帧生成，fsr 为 AMD FSR 3，lossless 为 Lossless Scaling 准备窗口。",
+        "group": "画面与帧生成",
+        "control": {
+          "kind": "select",
+          "default": "0",
+          "choices": [
+            {
+              "label": "关闭",
+              "value": "0"
+            },
+            {
+              "label": "开启 (2x)",
+              "value": "1"
+            },
+            {
+              "label": "AMD FSR 3",
+              "value": "fsr"
+            },
+            {
+              "label": "Lossless Scaling",
+              "value": "lossless"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env_map",
+          "values": {
+            "0": {
+              "VICTORY_FRAMEGEN": "0"
+            },
+            "1": {
+              "VICTORY_FRAMEGEN": "1"
+            },
+            "fsr": {
+              "VICTORY_FRAMEGEN": "0",
+              "VICTORY_FSR_FRAMEGEN": "1",
+              "VICTORY_FG_RECT": "auto",
+              "VICTORY_FG_BARS_CLEAR": "1"
+            },
+            "lossless": {
+              "VICTORY_FRAMEGEN": "0",
+              "VICTORY_DISPLAY": "windowed",
+              "VICTORY_TEARING": "0",
+              "VICTORY_HELPER_PRIORITY": "0"
+            }
+          }
+        }
+      },
+      {
+        "id": "display",
+        "label": "显示模式",
+        "help": "默认全屏。",
+        "group": "画面与帧生成",
+        "control": {
+          "kind": "select",
+          "default": "fullscreen",
+          "choices": [
+            {
+              "label": "全屏",
+              "value": "fullscreen"
+            },
+            {
+              "label": "无边框窗口",
+              "value": "borderless"
+            },
+            {
+              "label": "窗口",
+              "value": "windowed"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env",
+          "name": "VICTORY_DISPLAY"
+        }
+      },
+      {
+        "id": "vram",
+        "label": "显存上限",
+        "help": "Auto 使用 Windows 报告值；也可固定 MB 预算。",
+        "group": "画质与内存",
+        "control": {
+          "kind": "select",
+          "default": "auto",
+          "choices": [
+            {
+              "label": "自动",
+              "value": "auto"
+            },
+            {
+              "label": "6 GB",
+              "value": "6"
+            },
+            {
+              "label": "8 GB",
+              "value": "8"
+            },
+            {
+              "label": "10 GB",
+              "value": "10"
+            },
+            {
+              "label": "12 GB",
+              "value": "12"
+            },
+            {
+              "label": "16 GB",
+              "value": "16"
+            },
+            {
+              "label": "20 GB",
+              "value": "20"
+            },
+            {
+              "label": "24 GB",
+              "value": "24"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env_map",
+          "values": {
+            "auto": {},
+            "6": {
+              "VICTORY_VRAM_BUDGET_MB": "6144"
+            },
+            "8": {
+              "VICTORY_VRAM_BUDGET_MB": "8192"
+            },
+            "10": {
+              "VICTORY_VRAM_BUDGET_MB": "10240"
+            },
+            "12": {
+              "VICTORY_VRAM_BUDGET_MB": "12288"
+            },
+            "16": {
+              "VICTORY_VRAM_BUDGET_MB": "16384"
+            },
+            "20": {
+              "VICTORY_VRAM_BUDGET_MB": "20480"
+            },
+            "24": {
+              "VICTORY_VRAM_BUDGET_MB": "24576"
+            }
+          }
+        }
+      },
+      {
+        "id": "textures",
+        "label": "纹理加载",
+        "help": "默认全部加载；按需加载可省显存。",
+        "group": "画质与内存",
+        "control": {
+          "kind": "select",
+          "default": "auto",
+          "choices": [
+            {
+              "label": "自动",
+              "value": "auto"
+            },
+            {
+              "label": "全部加载",
+              "value": "sharp"
+            },
+            {
+              "label": "按需加载",
+              "value": "ondemand"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env_map",
+          "values": {
+            "auto": {
+              "VICTORY_LEVELS_ON_DEMAND": "0"
+            },
+            "sharp": {
+              "VICTORY_LEVELS_ON_DEMAND": "0"
+            },
+            "ondemand": {
+              "VICTORY_LEVELS_ON_DEMAND": "1"
+            }
+          }
+        }
+      },
+      {
+        "id": "water",
+        "label": "水面",
+        "help": "默认保留水面光照；无补丁模式更快但更暗。",
+        "group": "画质与内存",
+        "control": {
+          "kind": "select",
+          "default": "light",
+          "choices": [
+            {
+              "label": "带光照",
+              "value": "light"
+            },
+            {
+              "label": "无暗块",
+              "value": "nopatches"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env_map",
+          "values": {
+            "light": {
+              "VICTORY_LEAVE_OUT": "02384a60fda6f2d0,731a39171b568298"
+            },
+            "nopatches": {
+              "VICTORY_LEAVE_OUT": "02384a60fda6f2d0,731a39171b568298,5dc3b25986622949,6f225b641c5b0708"
+            }
+          }
+        }
+      },
+      {
+        "id": "ambient",
+        "label": "暗部亮度",
+        "help": "Foxhound 默认 0.8。",
+        "group": "画面与帧生成",
+        "control": {
+          "kind": "select",
+          "default": "0.8",
+          "choices": [
+            {
+              "label": "更暗 0.6",
+              "value": "0.6"
+            },
+            {
+              "label": "默认 0.8",
+              "value": "0.8"
+            },
+            {
+              "label": "更亮 1.0",
+              "value": "1.0"
+            },
+            {
+              "label": "明亮 1.3",
+              "value": "1.3"
+            },
+            {
+              "label": "最亮 1.6",
+              "value": "1.6"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env",
+          "name": "VICTORY_AMBIENT"
+        }
+      },
+      {
+        "id": "profile",
+        "label": "存档配置",
+        "help": "默认 Profile 1；2–4 使用独立存档目录。",
+        "group": "运行模式",
+        "control": {
+          "kind": "select",
+          "default": "1",
+          "choices": [
+            {
+              "label": "Profile 1",
+              "value": "1"
+            },
+            {
+              "label": "Profile 2",
+              "value": "2"
+            },
+            {
+              "label": "Profile 3",
+              "value": "3"
+            },
+            {
+              "label": "Profile 4",
+              "value": "4"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env_map",
+          "values": {
+            "1": {},
+            "2": {
+              "VICTORY_DATA_DIR": "{localappdata}/victory/data-profile2",
+              "VICTORY_GAMERTAG": "Player 2"
+            },
+            "3": {
+              "VICTORY_DATA_DIR": "{localappdata}/victory/data-profile3",
+              "VICTORY_GAMERTAG": "Player 3"
+            },
+            "4": {
+              "VICTORY_DATA_DIR": "{localappdata}/victory/data-profile4",
+              "VICTORY_GAMERTAG": "Player 4"
+            }
+          }
+        }
+      },
+      {
+        "id": "log",
+        "label": "日志",
+        "help": "默认完整日志（info）。",
+        "group": "调试",
+        "control": {
+          "kind": "select",
+          "default": "full",
+          "choices": [
+            {
+              "label": "完整",
+              "value": "full"
+            },
+            {
+              "label": "仅警告",
+              "value": "warn"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env_map",
+          "values": {
+            "full": {
+              "VICTORY_LOG": "info"
+            },
+            "warn": {
+              "VICTORY_LOG": "warn"
+            }
+          }
+        }
+      }
+    ],
+    "notes": [
+      "默认值对齐 Foxhound Launcher（Series X / 1440p / DLSS Balanced / 帧生成关闭）。",
+      "包内包含 NVIDIA Streamline、AMD FidelityFX 与 Microsoft D3D12 运行文件。",
+      "Foxhound 的 F1 菜单仍可覆盖部分运行设置。"
+    ]
+  }
+}

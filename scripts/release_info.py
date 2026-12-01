@@ -152,7 +152,13 @@ def main() -> int:
                     version=args.version,
                     channel=channel,
                     asset_path=asset_path,
-                    source_commit=args.source_commit or None,
+                    # NVIDIA is rebuilt from the latest upstream commit, while
+                    # other packages pin their source in the spec.
+                    source_commit=(
+                        args.source_commit or None
+                        if spec.get("id") == "nvidia"
+                        else spec["source_commit"]
+                    ),
                 )
             )
         except (OSError, ValueError, json.JSONDecodeError) as error:
