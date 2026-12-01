@@ -130,7 +130,7 @@ jobs:
           DEV_SHA=$(git rev-parse HEAD)
           FOX_SHA=$(git ls-remote "https://github.com/${FOX_REPO}.git" "refs/heads/${FOX_BRANCH}" | cut -f1)
           REV_SHA=$(git ls-remote "https://github.com/${REV_REPO}.git" "refs/heads/${REV_BRANCH}" | cut -f1)
-          VAMD_SHA=$(git ls-remote "https://github.com/${VAMD_REPO}.git" "refs/heads/${VAMD_BRANCH}" | cut -f1)
+          VAMD_SHA="edddc19439146ba9d255eeb431e6ad40ec840dd3"
           MANDY_SHA=$(git ls-remote "https://github.com/${MANDY_REPO}.git" "refs/heads/${MANDY_BRANCH}" | cut -f1)
           if [ -z "$DEV_SHA" ] || [ -z "$FOX_SHA" ] || [ -z "$REV_SHA" ] || [ -z "$VAMD_SHA" ] || [ -z "$MANDY_SHA" ]; then
             echo "::error::Could not resolve all source commits"
