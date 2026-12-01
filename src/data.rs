@@ -1,9 +1,14 @@
 //! Data shown by the launcher. Everything here is built from the release
 //! catalogue; no demo branches or fake builds live in the UI anymore.
 
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
+use chrono::{DateTime, FixedOffset};
 use egui::Color32;
+use serde::{Deserialize, Serialize};
 
 use crate::packages::{human_size, LaunchManifest, Package};
 
@@ -70,7 +75,8 @@ impl ActiveBuild {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub check_updates: bool,
     pub auto_activate: bool,
@@ -78,6 +84,59 @@ pub struct Settings {
     pub verbose_logs: bool,
     pub game_dir: String,
     pub working_dir: String,
+    pub background: String,
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        let path = settings_path();
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let path = settings_path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(text) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(path, text);
+        }
+    }
+}
+
+fn settings_path() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+            return PathBuf::from(base).join("Vic").join("vic-settings.json");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("Vic")
+                .join("vic-settings.json");
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(base) = std::env::var_os("XDG_CONFIG_HOME") {
+            return PathBuf::from(base).join("vic").join("vic-settings.json");
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home)
+                .join(".config")
+                .join("vic")
+                .join("vic-settings.json");
+        }
+    }
+    PathBuf::from("vic-settings.json")
 }
 
 impl Default for Settings {
@@ -89,6 +148,7 @@ impl Default for Settings {
             verbose_logs: false,
             game_dir: String::new(),
             working_dir: default_working_dir(),
+            background: String::new(),
         }
     }
 }
@@ -122,6 +182,14 @@ fn accent_for(id: &str) -> Color32 {
 }
 
 fn split_timestamp(value: &str) -> (String, String) {
+    let beijing = FixedOffset::east_opt(8 * 3600).expect("valid offset");
+    if let Ok(parsed) = DateTime::parse_from_rfc3339(value) {
+        let local = parsed.with_timezone(&beijing);
+        return (
+            local.format("%Y-%m-%d").to_string(),
+            local.format("%H:%M").to_string(),
+        );
+    }
     let date = value
         .split_once('T')
         .map(|(date, _)| date)
@@ -148,6 +216,13 @@ pub fn branches_from_packages(packages: &[Package], working_dir: &Path) -> Vec<B
                 .map(human_size)
                 .unwrap_or_else(|| "—".to_owned());
             let downloaded = package.installed(working_dir);
+            let mut launch = LaunchSpec::new(package.launch.clone());
+            if downloaded {
+                if let Some(config) = package.load_config(working_dir) {
+                    launch.values = config.values;
+                    launch.manifest.sanitize_values(&mut launch.values);
+                }
+            }
             let build = Build {
                 date: date.clone(),
                 time: time.clone(),
@@ -164,7 +239,7 @@ pub fn branches_from_packages(packages: &[Package], working_dir: &Path) -> Vec<B
                 updated: date,
                 updated_time: time,
                 builds: vec![build],
-                launch: LaunchSpec::new(package.launch.clone()),
+                launch,
                 accent: accent_for(&package.id),
             }
         })
@@ -219,7 +294,7 @@ mod tests {
         assert_eq!(branch.owner, "trustno1-coder");
         assert_eq!(branch.name, "VIctory-NVIDIA");
         assert_eq!(branch.updated, "2026-12-01");
-        assert_eq!(branch.updated_time, "15:00");
+        assert_eq!(branch.updated_time, "23:00");
         assert_eq!(branch.builds.len(), 1);
         assert_eq!(branch.builds[0].version, "v2026.12.1.0-dev.1");
         assert_eq!(branch.builds[0].commit, "63b902f");

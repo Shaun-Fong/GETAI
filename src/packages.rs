@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::update::proxy_url;
@@ -57,6 +57,14 @@ pub struct Package {
 
 fn default_platform() -> String {
     "windows-x86_64".to_owned()
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PackageConfig {
+    #[serde(default)]
+    pub schema: u32,
+    #[serde(default)]
+    pub values: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -317,6 +325,33 @@ fn default_value(control: &ParamControl) -> String {
     }
 }
 
+impl LaunchManifest {
+    /// Drops persisted values that are no longer valid for this manifest
+    /// (for example an old "off" DLSS choice that the fork now rejects).
+    pub fn sanitize_values(&self, values: &mut BTreeMap<String, String>) {
+        values.retain(|id, value| {
+            let Some(parameter) = self.parameters.iter().find(|parameter| &parameter.id == id)
+            else {
+                return false;
+            };
+            match &parameter.control {
+                ParamControl::Select { choices, .. } => {
+                    choices.iter().any(|choice| &choice.value == value)
+                }
+                ParamControl::Toggle { .. } => value == "true" || value == "false",
+                ParamControl::Number { min, max, .. } => value
+                    .parse::<i64>()
+                    .map(|number| (*min..=*max).contains(&number))
+                    .unwrap_or(false),
+                ParamControl::Decimal { min, max, .. } => value
+                    .parse::<f64>()
+                    .map(|number| (*min..=*max).contains(&number))
+                    .unwrap_or(false),
+            }
+        });
+    }
+}
+
 impl Package {
     pub fn is_windows_package(&self) -> bool {
         self.platform == "windows-x86_64"
@@ -324,8 +359,38 @@ impl Package {
 
     pub fn install_dir(&self, working_dir: &Path) -> PathBuf {
         package_root(working_dir)
-            .join(safe_component(&self.id))
+            .join(safe_component(&format!("{}_{}", self.owner, self.repo)))
             .join(safe_component(&self.version))
+    }
+
+    pub fn config_path(&self, working_dir: &Path) -> PathBuf {
+        self.install_dir(working_dir).join("vic.config.json")
+    }
+
+    pub fn load_config(&self, working_dir: &Path) -> Option<PackageConfig> {
+        let path = self.config_path(working_dir);
+        let bytes = fs::read(&path).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    pub fn save_config(
+        &self,
+        working_dir: &Path,
+        values: &BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        let path = self.config_path(working_dir);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("无法创建配置目录 {}：{error}", parent.display()))?;
+        }
+        let config = PackageConfig {
+            schema: 1,
+            values: values.clone(),
+        };
+        let json = serde_json::to_vec_pretty(&config)
+            .map_err(|error| format!("无法序列化构建配置：{error}"))?;
+        fs::write(&path, json)
+            .map_err(|error| format!("无法写入构建配置 {}：{error}", path.display()))
     }
 
     pub fn executable_path(&self, working_dir: &Path) -> PathBuf {
@@ -752,8 +817,35 @@ mod tests {
         let base = Path::new("C:/Vic");
         assert!(package
             .install_dir(base)
-            .ends_with("packages/nvidia/2026.12.1.0-dev.1"));
+            .ends_with("packages/trustno1-coder_VIctory-NVIDIA/2026.12.1.0-dev.1"));
         assert!(package.executable_path(base).ends_with("victory.exe"));
+    }
+
+    #[test]
+    fn package_config_round_trips_from_the_install_directory() {
+        let package: Package = serde_json::from_value(serde_json::json!({
+            "id": "nvidia",
+            "name": "VIctory-NVIDIA",
+            "owner": "trustno1-coder",
+            "repo": "VIctory-NVIDIA",
+            "version": "2026.12.1.0-dev.1",
+            "asset": {"url": "https://github.com/Shaun-Fong/GETAI/releases/download/dev/victory.exe"},
+            "launch": {
+                "executable": "victory.exe",
+                "game": {"label": "GTA VI", "file_name": "game_scarlett_master.exe"},
+                "base_args": ["play"]
+            }
+        }))
+        .unwrap();
+        let base = std::env::temp_dir().join(format!("vic-config-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(package.install_dir(&base)).unwrap();
+        let mut values = BTreeMap::new();
+        values.insert("series".to_string(), "series-s".to_string());
+        package.save_config(&base, &values).unwrap();
+        assert!(package.config_path(&base).is_file());
+        assert_eq!(package.load_config(&base).unwrap().values, values);
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

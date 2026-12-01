@@ -615,6 +615,52 @@ pub fn draw_check(painter: &Painter, center: Pos2, color: Color32) {
     );
 }
 
+pub fn draw_cross(painter: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.3, color);
+    painter.line_segment(
+        [
+            Pos2::new(center.x - 3.0, center.y - 3.0),
+            Pos2::new(center.x + 3.0, center.y + 3.0),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(center.x + 3.0, center.y - 3.0),
+            Pos2::new(center.x - 3.0, center.y + 3.0),
+        ],
+        stroke,
+    );
+}
+
+/// A small rotating sun used while a check is running.
+pub fn draw_spinner(painter: &Painter, center: Pos2, color: Color32, time: f32) {
+    painter.circle_stroke(center, 2.1, Stroke::new(1.0, color));
+    for i in 0..8 {
+        let angle = time * 3.2 + std::f32::consts::TAU * i as f32 / 8.0;
+        let dir = Vec2::new(angle.cos(), angle.sin());
+        painter.line_segment(
+            [center + dir * 4.1, center + dir * 6.4],
+            Stroke::new(1.0, color),
+        );
+    }
+}
+
+/// A pulsing ring of rays around a failed check.
+pub fn draw_fail_spark(painter: &Painter, center: Pos2, color: Color32, time: f32) {
+    let pulse = (0.35 + 0.65 * ((time * 5.0).sin() * 0.5 + 0.5)).clamp(0.0, 1.0);
+    let ray =
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), (pulse * 210.0) as u8);
+    for i in 0..8 {
+        let angle = std::f32::consts::TAU * i as f32 / 8.0;
+        let dir = Vec2::new(angle.cos(), angle.sin());
+        painter.line_segment(
+            [center + dir * 5.0, center + dir * 7.1],
+            Stroke::new(1.0, ray),
+        );
+    }
+}
+
 pub fn draw_play(painter: &Painter, center: Pos2, height: f32, color: Color32) {
     let half = height * 0.5;
     let width = height * 0.82;

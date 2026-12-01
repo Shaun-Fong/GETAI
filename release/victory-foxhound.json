@@ -181,16 +181,12 @@
       {
         "id": "dlss",
         "label": "DLSS",
-        "help": "Foxhound 默认 Balanced。需要包内的 NVIDIA Streamline。",
+        "help": "Foxhound 默认 Balanced。此参数必须选择有效模式，不支持 off。",
         "group": "画面与帧生成",
         "control": {
           "kind": "select",
           "default": "balanced",
           "choices": [
-            {
-              "label": "关闭",
-              "value": "off"
-            },
             {
               "label": "DLAA",
               "value": "dlaa"
@@ -212,10 +208,6 @@
         "apply": {
           "kind": "env_map",
           "values": {
-            "off": {
-              "VICTORY_DLSS": "0",
-              "VICTORY_DLSS_MODE": "off"
-            },
             "dlaa": {
               "VICTORY_DLSS": "1",
               "VICTORY_DLSS_MODE": "dlaa"

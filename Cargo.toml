@@ -25,6 +25,7 @@ sha2 = "0.10"
 png = "0.18"
 rfd = "0.15"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 
 [profile.release]
 opt-level = 2

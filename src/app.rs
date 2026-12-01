@@ -3,8 +3,9 @@
 
 use std::{
     collections::BTreeMap,
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU8, Ordering},
         mpsc::{self, Receiver, Sender, TryRecvError},
@@ -43,6 +44,13 @@ fn launch_status(elapsed: Duration) -> String {
     } else {
         "运行中".to_owned()
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChecklistIcon {
+    Ok,
+    Fail,
+    Busy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +126,11 @@ struct RunningGame {
     started: Instant,
 }
 
+struct VictoryOutput {
+    line: String,
+    stderr: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 enum TableAction {
     Download { branch: usize, build: usize },
@@ -133,6 +146,9 @@ pub struct VicApp {
     tab: Tab,
     active: Option<ActiveBuild>,
     running_game: Option<RunningGame>,
+    launch_output_rx: Option<Receiver<VictoryOutput>>,
+    last_victory_error: String,
+    launch_error: Option<String>,
     downloads: Vec<DownloadJob>,
     download_tx: Sender<DownloadMessage>,
     download_rx: Receiver<DownloadMessage>,
@@ -150,6 +166,7 @@ pub struct VicApp {
     announcement_seen: bool,
     announcement_text: String,
     light_theme: bool,
+    background_texture: Option<egui::TextureHandle>,
     logs: LogBook,
 }
 
@@ -169,6 +186,9 @@ impl VicApp {
             tab: Tab::Versions,
             active: None,
             running_game: None,
+            launch_output_rx: None,
+            last_victory_error: String::new(),
+            launch_error: None,
             downloads: Vec::new(),
             download_tx,
             download_rx,
@@ -178,7 +198,7 @@ impl VicApp {
             channel,
             settings_open: false,
             settings_page: settings::Page::General,
-            settings: Settings::default(),
+            settings: Settings::load(),
             integrity: IntegrityState::Unchecked,
             integrity_mode: CheckMode::Quick,
             remove_confirm: None,
@@ -186,8 +206,10 @@ impl VicApp {
             announcement_seen: false,
             announcement_text: String::new(),
             light_theme: false,
+            background_texture: None,
             logs,
         };
+        app.background_texture = load_background(&cc.egui_ctx, &app.settings.background);
         app.begin_update_check(&cc.egui_ctx);
         app
     }
@@ -534,7 +556,12 @@ impl VicApp {
     }
 
     fn tick_game(&mut self, ctx: &egui::Context) {
+        self.drain_victory_output(ctx);
+
         let Some(running) = self.running_game.as_mut() else {
+            if self.launch_output_rx.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
             return;
         };
 
@@ -547,6 +574,7 @@ impl VicApp {
             Err(error) => Err(error),
         };
 
+        self.drain_victory_output(ctx);
         let running = self.running_game.take().expect("running game");
         match exit {
             Ok(status) => {
@@ -568,6 +596,14 @@ impl VicApp {
                         running.label, running.pid, elapsed, detail
                     ),
                 );
+                if !status.success() {
+                    let message = if self.last_victory_error.trim().is_empty() {
+                        format!("Victory 已退出（{detail}）。")
+                    } else {
+                        self.last_victory_error.clone()
+                    };
+                    self.launch_error = Some(message);
+                }
             }
             Err(error) => {
                 self.logs.push(
@@ -575,9 +611,51 @@ impl VicApp {
                     "LAUNCH",
                     format!("无法监听 Victory 进程：{error}"),
                 );
+                self.launch_error = Some(format!("无法监听 Victory 进程：{error}"));
             }
         }
+        if self.launch_output_rx.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
         ctx.request_repaint();
+    }
+
+    fn drain_victory_output(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.launch_output_rx.take() else {
+            return;
+        };
+        let mut received = 0usize;
+        let mut disconnected = false;
+        loop {
+            match rx.try_recv() {
+                Ok(output) => {
+                    let (level, source) = if output.stderr {
+                        (LogLevel::Warn, "VICTORY ERR")
+                    } else {
+                        (LogLevel::Info, "VICTORY")
+                    };
+                    if output.stderr {
+                        self.last_victory_error = output.line.clone();
+                    }
+                    self.logs.push(level, source, output.line);
+                    received += 1;
+                    if received >= 120 {
+                        break;
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        if !disconnected {
+            self.launch_output_rx = Some(rx);
+        }
+        if received > 0 {
+            ctx.request_repaint();
+        }
     }
 
     fn remove_build(&mut self, ctx: &egui::Context, branch: usize, build: usize) {
@@ -933,7 +1011,18 @@ impl VicApp {
     fn sidebar(&mut self, ui: &mut Ui) {
         let rect = ui.max_rect();
         let painter = ui.painter().with_clip_rect(rect);
-        painter.rect_filled(rect, 0.0, theme::bg());
+        painter.rect_filled(
+            rect,
+            0.0,
+            theme::tint(
+                theme::bg(),
+                if self.background_texture.is_some() {
+                    182
+                } else {
+                    255
+                },
+            ),
+        );
 
         self.paint_brand(ui, rect);
 
@@ -1211,7 +1300,18 @@ impl VicApp {
 
     fn detail(&mut self, ui: &mut Ui, rect: Rect) {
         let painter = ui.painter().with_clip_rect(rect);
-        painter.rect_filled(rect, 0.0, theme::bg());
+        painter.rect_filled(
+            rect,
+            0.0,
+            theme::tint(
+                theme::bg(),
+                if self.background_texture.is_some() {
+                    182
+                } else {
+                    255
+                },
+            ),
+        );
 
         if self.branches.is_empty() {
             painter.text(
@@ -1267,6 +1367,10 @@ impl VicApp {
             .iter()
             .filter(|build| build.downloaded)
             .count();
+        let parameters_enabled = downloaded > 0;
+        if self.tab == Tab::Settings && !parameters_enabled {
+            self.tab = Tab::Versions;
+        }
         painter.text(
             Pos2::new(x + 12.0, rect.top() + 70.0),
             Align2::LEFT_CENTER,
@@ -1299,8 +1403,19 @@ impl VicApp {
             Pos2::new(x + 46.0 + 30.0, rect.top() + 126.0),
             Vec2::new(104.0, 46.0),
         );
-        if widgets::tab(ui, settings_rect, "参数设置", self.tab == Tab::Settings).clicked() {
-            tab_request = Some(Tab::Settings);
+        if parameters_enabled {
+            if widgets::tab(ui, settings_rect, "参数设置", self.tab == Tab::Settings).clicked()
+            {
+                tab_request = Some(Tab::Settings);
+            }
+        } else {
+            painter.text(
+                settings_rect.center(),
+                Align2::CENTER_CENTER,
+                "参数设置",
+                theme::regular(10.0),
+                theme::text_faint(),
+            );
         }
         let integrity_rect = Rect::from_min_size(
             Pos2::new(settings_rect.right() + 30.0, rect.top() + 126.0),
@@ -1707,6 +1822,14 @@ impl VicApp {
         if self.branches.is_empty() || rect.height() < 80.0 {
             return;
         }
+        if !self.branches[self.selected]
+            .builds
+            .first()
+            .map(|build| build.downloaded)
+            .unwrap_or(false)
+        {
+            return;
+        }
 
         let painter = ui.painter().with_clip_rect(rect);
         painter.text(
@@ -1726,7 +1849,8 @@ impl VicApp {
 
         let selected = self.selected;
         let manifest = self.branches[selected].launch.manifest.clone();
-        let mut values = self.branches[selected].launch.values.clone();
+        let original_values = self.branches[selected].launch.values.clone();
+        let mut values = original_values.clone();
 
         let body = Rect::from_min_max(
             Pos2::new(rect.left(), rect.top() + 40.0),
@@ -2004,7 +2128,17 @@ impl VicApp {
                 ui.add_space(14.0);
             });
 
-        self.branches[selected].launch.values = values;
+        self.branches[selected].launch.values = values.clone();
+        if values != original_values {
+            let working_dir = PathBuf::from(self.settings.working_dir.trim());
+            if let Some(build) = self.branches[selected].builds.first() {
+                if build.downloaded {
+                    if let Err(error) = build.package.save_config(&working_dir, &values) {
+                        self.logs.push(LogLevel::Error, "SETTINGS", error);
+                    }
+                }
+            }
+        }
     }
 
     fn integrity_tab(&mut self, ui: &mut Ui, rect: Rect) {
@@ -2104,9 +2238,8 @@ impl VicApp {
         }
 
         let action_label = match &self.integrity {
-            IntegrityState::Complete(_) | IntegrityState::Failed(_) => "重新检测",
             IntegrityState::Checking { .. } => "检测中…",
-            IntegrityState::Unchecked => "开始检测",
+            _ => "检测",
         };
         let action_rect = Rect::from_min_size(
             Pos2::new(rect.right() - 92.0, rect.top() + 5.0),
@@ -2470,6 +2603,66 @@ impl VicApp {
         }
     }
 
+    fn launch_error_modal(&mut self, ctx: &egui::Context) {
+        let Some(message) = self.launch_error.clone() else {
+            return;
+        };
+        let mut close = false;
+        let modal_rect =
+            Rect::from_center_size(ctx.content_rect().center(), Vec2::new(520.0, 230.0));
+        egui::Area::new(Id::new("vic-launch-error-area"))
+            .fixed_pos(modal_rect.min)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                let painter = ui.painter();
+                painter.rect_filled(modal_rect, 10.0, theme::surface());
+                painter.rect_stroke(
+                    modal_rect,
+                    10.0,
+                    Stroke::new(1.0, theme::border()),
+                    StrokeKind::Inside,
+                );
+                painter.text(
+                    Pos2::new(modal_rect.left() + 22.0, modal_rect.top() + 30.0),
+                    Align2::LEFT_CENTER,
+                    "启动失败",
+                    theme::strong(15.0),
+                    theme::text(),
+                );
+                let galley = painter.layout(
+                    message.clone(),
+                    theme::regular(9.8),
+                    theme::text_muted(),
+                    modal_rect.width() - 44.0,
+                );
+                painter.galley(
+                    Pos2::new(modal_rect.left() + 22.0, modal_rect.top() + 54.0),
+                    galley,
+                    theme::text_muted(),
+                );
+                let button = Rect::from_min_size(
+                    Pos2::new(modal_rect.right() - 106.0, modal_rect.bottom() - 48.0),
+                    Vec2::new(84.0, 30.0),
+                );
+                let response =
+                    ui.interact(button, Id::new("vic-launch-error-close"), Sense::click());
+                if response.clicked() {
+                    close = true;
+                }
+                painter.rect_filled(button, 5.0, theme::accent());
+                painter.text(
+                    button.center(),
+                    Align2::CENTER_CENTER,
+                    "知道了",
+                    theme::strong(9.5),
+                    Color32::WHITE,
+                );
+            });
+        if close {
+            self.launch_error = None;
+        }
+    }
+
     fn logs_tab(&mut self, ui: &mut Ui, rect: Rect) {
         if rect.height() < 60.0 {
             return;
@@ -2815,7 +3008,18 @@ impl VicApp {
 
     fn footer(&mut self, ui: &mut Ui, rect: Rect) {
         let painter = ui.painter().with_clip_rect(rect);
-        painter.rect_filled(rect, 0.0, theme::bg_footer());
+        painter.rect_filled(
+            rect,
+            0.0,
+            theme::tint(
+                theme::bg_footer(),
+                if self.background_texture.is_some() {
+                    196
+                } else {
+                    255
+                },
+            ),
+        );
         painter.line_segment(
             [
                 Pos2::new(rect.left(), rect.top() + 0.5),
@@ -2948,17 +3152,31 @@ impl VicApp {
             theme::regular(8.0),
             theme::text_faint(),
         );
+        let icon_time = ui.ctx().input(|input| input.time) as f32;
+        let integrity_icon = if matches!(self.integrity, IntegrityState::Checking { .. }) {
+            ChecklistIcon::Busy
+        } else if integrity_ok {
+            ChecklistIcon::Ok
+        } else {
+            ChecklistIcon::Fail
+        };
         draw_check_item(
             ui,
             Pos2::new(checklist_left, rect.top() + 41.0),
             "检测游戏完整性",
-            integrity_ok,
+            integrity_icon,
+            icon_time,
         );
         draw_check_item(
             ui,
             Pos2::new(checklist_left, rect.top() + 64.0),
             "激活一个分支",
-            active_ok,
+            if active_ok {
+                ChecklistIcon::Ok
+            } else {
+                ChecklistIcon::Fail
+            },
+            icon_time,
         );
 
         let launch_running = self
@@ -3111,6 +3329,7 @@ impl VicApp {
                 Err(error) => {
                     self.logs
                         .push(LogLevel::Error, "LAUNCH", format!("启动失败：{error}"));
+                    self.launch_error = Some(error);
                     return;
                 }
             }
@@ -3119,6 +3338,8 @@ impl VicApp {
         let mut command = Command::new(&executable);
         command.args(&args);
         command.envs(&env);
+        command.stdout(Stdio::piped());
+        command.stderr(Stdio::piped());
         if let Some(directory) = executable.parent() {
             command.current_dir(directory);
         }
@@ -3128,9 +3349,25 @@ impl VicApp {
             command.creation_flags(0x0800_0000);
         }
 
+        self.last_victory_error.clear();
+        self.logs.push(
+            LogLevel::Info,
+            "LAUNCH",
+            format!("执行命令：{} {}", executable.display(), args.join(" ")),
+        );
+
         let label = format!("{}/{} {}", branch.owner, branch.name, build.version);
         match command.spawn() {
-            Ok(child) => {
+            Ok(mut child) => {
+                let (output_tx, output_rx) = mpsc::channel();
+                if let Some(stdout) = child.stdout.take() {
+                    spawn_victory_reader(stdout, false, output_tx.clone());
+                }
+                if let Some(stderr) = child.stderr.take() {
+                    spawn_victory_reader(stderr, true, output_tx);
+                }
+                self.launch_output_rx = Some(output_rx);
+
                 let pid = child.id();
                 self.running_game = Some(RunningGame {
                     child,
@@ -3141,7 +3378,7 @@ impl VicApp {
                 self.logs.push(
                     LogLevel::Success,
                     "LAUNCH",
-                    format!("已启动 {label} · PID {pid}"),
+                    format!("已启动 {label} · PID {pid}，正在读取 Victory 日志"),
                 );
             }
             Err(error) => {
@@ -3150,9 +3387,26 @@ impl VicApp {
                     "LAUNCH",
                     format!("无法启动 Victory：{error}"),
                 );
+                self.launch_error = Some(format!("无法启动 Victory：{error}"));
             }
         }
     }
+}
+
+fn load_background(ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
+    let path = path.trim();
+    if path.is_empty() {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let image = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+    let color_image = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+    Some(ctx.load_texture(
+        "vic-custom-background",
+        color_image,
+        egui::TextureOptions::LINEAR,
+    ))
 }
 
 fn find_local_executable(roots: &[PathBuf], package: &Package) -> Option<PathBuf> {
@@ -3212,7 +3466,16 @@ impl eframe::App for VicApp {
         self.tick_game(&ctx);
 
         let full = ui.max_rect();
-        ui.painter().rect_filled(full, 0.0, theme::bg());
+        if let Some(background) = &self.background_texture {
+            ui.painter().image(
+                background.id(),
+                full,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            ui.painter().rect_filled(full, 0.0, theme::bg());
+        }
 
         let footer_rect = Rect::from_min_max(
             Pos2::new(full.left(), full.bottom() - theme::LAUNCH_H),
@@ -3267,6 +3530,7 @@ impl eframe::App for VicApp {
         );
 
         let settings_before = self.settings.clone();
+        let settings_before_open = self.settings_open;
         settings::show(
             &ctx,
             &mut self.settings_open,
@@ -3283,7 +3547,14 @@ impl eframe::App for VicApp {
             let packages = self.packages.clone();
             self.apply_catalogue(&packages);
         }
+        if self.settings.background != settings_before.background {
+            self.background_texture = load_background(&ctx, &self.settings.background);
+        }
+        if self.settings_open != settings_before_open || self.settings != settings_before {
+            self.settings.save();
+        }
         self.remove_modal(&ctx);
+        self.launch_error_modal(&ctx);
         crate::announcement::show(&ctx, &mut self.announcement_open, &self.announcement_text);
     }
 }
@@ -3335,31 +3606,21 @@ fn paint_active_chip(painter: &egui::Painter, rect: Rect) {
     );
 }
 
-fn draw_check_item(ui: &mut Ui, pos: Pos2, label: &str, ok: bool) {
+fn draw_check_item(ui: &mut Ui, pos: Pos2, label: &str, state: ChecklistIcon, time: f32) {
     let painter = ui.painter();
-    let color = if ok {
-        theme::success()
-    } else {
-        theme::close_hover()
+    let color = match state {
+        ChecklistIcon::Ok => theme::success(),
+        ChecklistIcon::Fail => theme::close_hover(),
+        ChecklistIcon::Busy => theme::accent(),
     };
-    if ok {
-        widgets::draw_check(painter, Pos2::new(pos.x + 5.0, pos.y), color);
-    } else {
-        let c = Pos2::new(pos.x + 5.0, pos.y);
-        painter.line_segment(
-            [
-                Pos2::new(c.x - 3.0, c.y - 3.0),
-                Pos2::new(c.x + 3.0, c.y + 3.0),
-            ],
-            Stroke::new(1.3, color),
-        );
-        painter.line_segment(
-            [
-                Pos2::new(c.x + 3.0, c.y - 3.0),
-                Pos2::new(c.x - 3.0, c.y + 3.0),
-            ],
-            Stroke::new(1.3, color),
-        );
+    let icon_center = Pos2::new(pos.x + 5.0, pos.y);
+    match state {
+        ChecklistIcon::Ok => widgets::draw_check(painter, icon_center, color),
+        ChecklistIcon::Fail => {
+            widgets::draw_fail_spark(painter, icon_center, color, time);
+            widgets::draw_cross(painter, icon_center, color);
+        }
+        ChecklistIcon::Busy => widgets::draw_spinner(painter, icon_center, color, time),
     }
     painter.text(
         Pos2::new(pos.x + 14.0, pos.y),
@@ -3395,9 +3656,87 @@ fn spaced_text(
     painter.galley(rect.min, galley, color);
 }
 
+fn spawn_victory_reader<R: Read + Send + 'static>(
+    reader: R,
+    stderr: bool,
+    tx: Sender<VictoryOutput>,
+) {
+    let thread_name = if stderr {
+        "vic-victory-stderr"
+    } else {
+        "vic-victory-stdout"
+    };
+    let _ = std::thread::Builder::new()
+        .name(thread_name.to_owned())
+        .spawn(move || {
+            let mut reader = BufReader::new(reader);
+            let mut raw = Vec::new();
+            loop {
+                raw.clear();
+                match reader.read_until(b'\n', &mut raw) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        let text = String::from_utf8_lossy(&raw);
+                        let text = text.trim_end_matches(['\r', '\n']).trim_end();
+                        if text.is_empty() {
+                            continue;
+                        }
+                        let line = if text.chars().count() > 4000 {
+                            format!("{}…", text.chars().take(4000).collect::<String>())
+                        } else {
+                            text.to_owned()
+                        };
+                        if tx.send(VictoryOutput { line, stderr }).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn victory_output_reader_splits_and_trims_lines() {
+        let (tx, rx) = mpsc::channel();
+        spawn_victory_reader(
+            std::io::Cursor::new(b"first line\r\n\r\nsecond line\n".to_vec()),
+            false,
+            tx,
+        );
+
+        let first = rx.recv_timeout(Duration::from_secs(2)).expect("first line");
+        assert_eq!(first.line, "first line");
+        assert!(!first.stderr);
+        let second = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("second line");
+        assert_eq!(second.line, "second line");
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn custom_background_images_are_decoded() {
+        let path = std::env::temp_dir().join(format!("vic-bg-test-{}.png", std::process::id()));
+        image::save_buffer_with_format(
+            &path,
+            &[
+                255, 96, 96, 255, 32, 32, 32, 255, 10, 100, 220, 255, 240, 240, 240, 255,
+            ],
+            2,
+            2,
+            image::ColorType::Rgba8,
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        assert!(load_background(&ctx, &path.to_string_lossy()).is_some());
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn update_button_stays_inside_the_masthead() {

@@ -13,7 +13,7 @@ use crate::theme;
 use crate::widgets::{self, WindowControl};
 
 const WINDOW_W: f32 = 620.0;
-const WINDOW_H: f32 = 560.0;
+const WINDOW_H: f32 = 640.0;
 const TITLE_H: f32 = 72.0;
 const NAV_W: f32 = 154.0;
 const FOOTER_H: f32 = 72.0;
@@ -429,7 +429,20 @@ fn draw_general(ui: &mut Ui, painter: &egui::Painter, content_rect: Rect, settin
         54.0,
     );
 
-    let note_y = workdir_row.bottom() + 22.0;
+    let background_row = Rect::from_min_max(
+        Pos2::new(left, workdir_row.bottom() + 4.0),
+        Pos2::new(right, workdir_row.bottom() + 62.0),
+    );
+    background_setting_row(
+        ui,
+        painter,
+        background_row,
+        "自定义背景",
+        "加载一张图片作为启动器背景，留空使用纯色",
+        &mut settings.background,
+    );
+
+    let note_y = background_row.bottom() + 22.0;
     painter.circle_filled(Pos2::new(left + 2.5, note_y), 2.0, theme::text_faint());
     painter.text(
         Pos2::new(left + 11.0, note_y),
@@ -644,6 +657,68 @@ fn path_setting_row(
     }
 }
 
+fn background_setting_row(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    title: &str,
+    description: &str,
+    value: &mut String,
+) {
+    let button_w = 54.0;
+    let field_w = 188.0;
+    let field_rect = Rect::from_min_size(
+        Pos2::new(
+            rect.right() - button_w - 10.0 - field_w,
+            rect.center().y - 14.0,
+        ),
+        Vec2::new(field_w, 28.0),
+    );
+    let browse_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - button_w, rect.center().y - 14.0),
+        Vec2::new(button_w, 28.0),
+    );
+    painter.text(
+        Pos2::new(rect.left() + 12.0, rect.top() + 22.0),
+        Align2::LEFT_CENTER,
+        title,
+        theme::strong(10.5),
+        theme::text_soft(),
+    );
+    painter.text(
+        Pos2::new(rect.left() + 12.0, rect.top() + 41.0),
+        Align2::LEFT_CENTER,
+        description,
+        theme::regular(8.3),
+        theme::text_faint(),
+    );
+    let mut field_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(field_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    field_ui.add_sized(
+        field_rect.size(),
+        egui::TextEdit::singleline(value)
+            .id_salt("vic-background-field")
+            .hint_text("图片路径")
+            .font(theme::regular(9.2)),
+    );
+    if ghost_button(ui, browse_rect, "浏览", "vic-background-browse").clicked() {
+        let mut dialog = rfd::FileDialog::new().add_filter("图片", &["png", "jpg", "jpeg", "webp"]);
+        if !value.trim().is_empty() {
+            if let Some(parent) = Path::new(value.trim()).parent() {
+                if parent.is_dir() {
+                    dialog = dialog.set_directory(parent);
+                }
+            }
+        }
+        if let Some(path) = dialog.pick_file() {
+            *value = path.to_string_lossy().into_owned();
+        }
+    }
+}
+
 fn pick_folder(current: &str) -> Option<String> {
     let mut dialog = rfd::FileDialog::new();
     if !current.trim().is_empty() {
@@ -657,12 +732,12 @@ fn pick_folder(current: &str) -> Option<String> {
         .map(|path| path.to_string_lossy().into_owned())
 }
 
-fn draw_about(painter: &egui::Painter, content_rect: Rect, app_version: &str) {
+fn draw_about(painter: &egui::Painter, content_rect: Rect, _app_version: &str) {
     let center = content_rect.center();
     painter.text(
         Pos2::new(center.x, center.y - 14.0),
         Align2::CENTER_CENTER,
-        format!("Vic v{app_version} By ShaunFong"),
+        "Vic Beta 0.1.0 By ShaunFong",
         theme::strong(16.5),
         theme::text(),
     );
