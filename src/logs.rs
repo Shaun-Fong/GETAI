@@ -1,5 +1,4 @@
-//! In-memory launcher activity log for the UI preview. Nothing is written to
-//! disk yet; the backend will replace this store when real logging lands.
+//! In-memory launcher activity log. Nothing is written to disk yet.
 
 use chrono::{Local, TimeDelta};
 
@@ -50,26 +49,19 @@ pub struct LogBook {
 impl LogBook {
     pub fn demo(version: &str, branch_count: usize) -> Self {
         let mut book = Self::default();
-        book.push_at(6, LogLevel::Info, "APP", format!("Vic v{version} 启动"));
+        book.push_at(4, LogLevel::Info, "APP", format!("Vic v{version} 启动"));
         book.push_at(
-            5,
+            3,
             LogLevel::Info,
             "CORE",
             format!("已载入 {branch_count} 个 Victory 分支"),
         );
         book.push_at(
-            5,
+            2,
             LogLevel::Success,
             "CORE",
             "活动配置已恢复：ShaunFong/Victory v2.8.1",
         );
-        book.push_at(
-            4,
-            LogLevel::Error,
-            "UPDATE",
-            "更新检查失败：release 源连接超时，已自动重试",
-        );
-        book.push_at(2, LogLevel::Info, "UPDATE", "检测到启动器新版本 v1.0.1");
         book.push_at(1, LogLevel::Info, "UI", "使用深色主题");
         book.push_at(0, LogLevel::Info, "CORE", "启动器已就绪，等待操作");
         book
@@ -142,7 +134,7 @@ mod tests {
     fn demo_has_useful_launcher_entries() {
         let book = LogBook::demo("1.0.0", 5);
 
-        assert_eq!(book.len(), 7);
+        assert_eq!(book.len(), 5);
         assert!(book.entries().iter().any(|entry| entry.source == "APP"));
         assert!(book
             .entries()
@@ -156,10 +148,6 @@ mod tests {
             .entries()
             .iter()
             .any(|entry| entry.level == LogLevel::Success));
-        assert!(book
-            .entries()
-            .iter()
-            .any(|entry| entry.level == LogLevel::Error));
         assert!(book.entries().iter().all(|entry| {
             let parts: Vec<_> = entry.time.split(':').collect();
             parts.len() == 3

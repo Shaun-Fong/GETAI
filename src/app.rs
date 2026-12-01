@@ -1,7 +1,15 @@
 //! The main Vic window: a custom title bar, branch rail, detail pages and a
 //! persistent launch footer. Everything here is presentation-only for now.
 
-use std::time::Duration;
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, TryRecvError},
+        Arc,
+    },
+    time::Duration,
+};
 
 use egui::{
     Align2, Color32, CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, TextFormat, Ui,
@@ -12,11 +20,9 @@ use crate::data::{self, ActiveBuild, Branch, Settings};
 use crate::logs::{LogBook, LogLevel};
 use crate::settings;
 use crate::theme;
+use crate::update::{self, CheckOutcome, Release};
 use crate::widgets::{self, ActionVariant, WindowControl};
 
-const APP_VERSION: &str = "1.0.0";
-const UPDATE_VERSION: &str = "1.0.1";
-const UPDATE_DURATION: f64 = 4.0;
 const BRANCH_ROW_H: f32 = 72.0;
 const BUILD_ROW_H: f32 = 56.0;
 
@@ -35,10 +41,34 @@ struct DownloadJob {
     duration: f64,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct UpdateJob {
-    started: f64,
-    duration: f64,
+#[derive(Clone, Debug)]
+enum UpdateState {
+    Idle,
+    Checking,
+    Available(Release),
+    Downloading {
+        release: Release,
+        progress: u32,
+        cancel: Arc<AtomicBool>,
+    },
+    Installing,
+    Failed,
+}
+
+impl UpdateState {
+    fn fill(&self) -> Option<f32> {
+        match self {
+            Self::Downloading { progress, .. } => Some(*progress as f32 / 100.0),
+            Self::Installing => Some(1.0),
+            _ => None,
+        }
+    }
+}
+
+enum UpdateMessage {
+    Checked(Result<CheckOutcome, String>),
+    Progress(f32),
+    Downloaded(Result<PathBuf, String>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -54,9 +84,8 @@ pub struct VicApp {
     tab: Tab,
     active: Option<ActiveBuild>,
     downloads: Vec<DownloadJob>,
-    version: &'static str,
-    update_available: bool,
-    update_job: Option<UpdateJob>,
+    update_state: UpdateState,
+    update_rx: Option<Receiver<UpdateMessage>>,
     settings_open: bool,
     settings: Settings,
     light_theme: bool,
@@ -69,9 +98,9 @@ impl VicApp {
         cc.egui_ctx.set_zoom_factor(theme::UI_SCALE);
 
         let branches = data::branches();
-        let logs = LogBook::demo(APP_VERSION, branches.len());
+        let logs = LogBook::demo(update::CURRENT_VERSION, branches.len());
 
-        Self {
+        let mut app = Self {
             branches,
             selected: 0,
             tab: Tab::Versions,
@@ -80,14 +109,15 @@ impl VicApp {
                 build: 0,
             }),
             downloads: Vec::new(),
-            version: APP_VERSION,
-            update_available: true,
-            update_job: None,
+            update_state: UpdateState::Idle,
+            update_rx: None,
             settings_open: false,
             settings: Settings::default(),
             light_theme: false,
             logs,
-        }
+        };
+        app.begin_update_check(&cc.egui_ctx);
+        app
     }
 
     fn tick_downloads(&mut self, ctx: &egui::Context, now: f64) {
@@ -152,48 +182,226 @@ impl VicApp {
         ctx.request_repaint();
     }
 
-    fn tick_update(&mut self, ctx: &egui::Context, now: f64) {
-        let Some(job) = self.update_job else {
+    fn begin_update_check(&mut self, ctx: &egui::Context) {
+        if self.update_rx.is_some()
+            || matches!(
+                &self.update_state,
+                UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Installing
+            )
+        {
             return;
-        };
+        }
 
-        if now - job.started >= job.duration {
-            self.update_job = None;
-            self.update_available = false;
-            self.version = UPDATE_VERSION;
+        self.update_state = UpdateState::Checking;
+        self.logs
+            .push(LogLevel::Info, "UPDATE", "正在检查启动器更新…");
+
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+        let ctx = ctx.clone();
+        let spawn = std::thread::Builder::new()
+            .name("vic-update-check".to_owned())
+            .spawn(move || {
+                let _ = tx.send(UpdateMessage::Checked(update::check_latest()));
+                ctx.request_repaint();
+            });
+
+        if let Err(error) = spawn {
+            self.update_rx = None;
+            self.update_state = UpdateState::Failed;
             self.logs.push(
-                LogLevel::Success,
+                LogLevel::Error,
                 "UPDATE",
-                format!("启动器已更新至 v{UPDATE_VERSION}"),
+                format!("无法启动更新检查：{error}"),
             );
-            ctx.request_repaint();
-        } else {
-            ctx.request_repaint_after(Duration::from_millis(16));
         }
     }
 
-    fn start_update(&mut self, ctx: &egui::Context) {
-        if !self.update_available || self.update_job.is_some() {
+    fn tick_update(&mut self, ctx: &egui::Context) {
+        let mut messages = Vec::new();
+        if let Some(receiver) = &self.update_rx {
+            loop {
+                match receiver.try_recv() {
+                    Ok(message) => messages.push(message),
+                    Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+                }
+            }
+        }
+
+        for message in messages {
+            self.handle_update_message(ctx, message);
+        }
+    }
+
+    fn handle_update_message(&mut self, ctx: &egui::Context, message: UpdateMessage) {
+        match message {
+            UpdateMessage::Checked(result) => {
+                self.update_rx = None;
+                match result {
+                    Ok(CheckOutcome::NoRelease) => {
+                        self.update_state = UpdateState::Idle;
+                        self.logs
+                            .push(LogLevel::Info, "UPDATE", "暂未发现已发布的启动器版本");
+                    }
+                    Ok(CheckOutcome::UpToDate) => {
+                        self.update_state = UpdateState::Idle;
+                        self.logs.push(
+                            LogLevel::Success,
+                            "UPDATE",
+                            format!("启动器已是最新版本 v{}", update::CURRENT_VERSION),
+                        );
+                    }
+                    Ok(CheckOutcome::Available(release)) => {
+                        let version = release.version.to_string();
+                        self.update_state = UpdateState::Available(release);
+                        self.logs.push(
+                            LogLevel::Info,
+                            "UPDATE",
+                            format!("发现启动器新版本 v{version}"),
+                        );
+                    }
+                    Err(error) => {
+                        self.update_state = UpdateState::Failed;
+                        self.logs
+                            .push(LogLevel::Error, "UPDATE", format!("更新检查失败：{error}"));
+                    }
+                }
+            }
+            UpdateMessage::Progress(fraction) => {
+                if let UpdateState::Downloading { progress, .. } = &mut self.update_state {
+                    *progress = (fraction * 100.0).round().clamp(0.0, 100.0) as u32;
+                }
+            }
+            UpdateMessage::Downloaded(result) => {
+                self.update_rx = None;
+                match result {
+                    Ok(path) => {
+                        self.update_state = UpdateState::Installing;
+                        self.logs
+                            .push(LogLevel::Info, "UPDATE", "更新包下载完成，正在安装…");
+                        match update::install_and_restart(&path) {
+                            Ok(()) => {
+                                self.logs.push(
+                                    LogLevel::Success,
+                                    "UPDATE",
+                                    "更新安装器已启动，正在重启 Vic",
+                                );
+                                ctx.send_viewport_cmd(ViewportCommand::Close);
+                            }
+                            Err(error) => {
+                                self.update_state = UpdateState::Failed;
+                                self.logs.push(
+                                    LogLevel::Error,
+                                    "UPDATE",
+                                    format!("安装更新失败：{error}"),
+                                );
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let release =
+                            match std::mem::replace(&mut self.update_state, UpdateState::Idle) {
+                                UpdateState::Downloading { release, .. } => Some(release),
+                                _ => None,
+                            };
+                        if let Some(release) = release {
+                            self.update_state = UpdateState::Available(release);
+                        }
+                        if error == "已取消更新" {
+                            self.logs.push(LogLevel::Warn, "UPDATE", "已取消启动器更新");
+                        } else {
+                            self.logs.push(
+                                LogLevel::Error,
+                                "UPDATE",
+                                format!("下载更新失败：{error}"),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn start_update(&mut self, ctx: &egui::Context, release: Release) {
+        if matches!(
+            &self.update_state,
+            UpdateState::Downloading { .. } | UpdateState::Installing
+        ) {
             return;
         }
 
-        self.update_job = Some(UpdateJob {
-            started: ctx.input(|input| input.time),
-            duration: UPDATE_DURATION,
-        });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let version = release.version.to_string();
+        self.update_state = UpdateState::Downloading {
+            release: release.clone(),
+            progress: 0,
+            cancel: Arc::clone(&cancel),
+        };
         self.logs.push(
             LogLevel::Info,
             "UPDATE",
-            format!("开始下载启动器更新 v{UPDATE_VERSION}"),
+            format!("开始下载启动器更新 v{version}"),
         );
-        ctx.request_repaint();
+
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+        let thread_release = release.clone();
+        let thread_cancel = Arc::clone(&cancel);
+        let ctx = ctx.clone();
+        let spawn = std::thread::Builder::new()
+            .name("vic-update-download".to_owned())
+            .spawn(move || {
+                let mut last_percent = -1i32;
+                let result = update::download(&thread_release, &thread_cancel, &mut |fraction| {
+                    let percent = (fraction * 100.0).round().clamp(0.0, 100.0) as i32;
+                    if percent != last_percent {
+                        last_percent = percent;
+                        let _ = tx.send(UpdateMessage::Progress(fraction));
+                        ctx.request_repaint();
+                    }
+                });
+                let _ = tx.send(UpdateMessage::Downloaded(result));
+                ctx.request_repaint();
+            });
+
+        if let Err(error) = spawn {
+            self.update_rx = None;
+            self.update_state = UpdateState::Available(release);
+            self.logs.push(
+                LogLevel::Error,
+                "UPDATE",
+                format!("无法启动更新下载：{error}"),
+            );
+        }
     }
 
     fn cancel_update(&mut self, ctx: &egui::Context) {
-        if self.update_job.take().is_some() {
-            self.logs.push(LogLevel::Warn, "UPDATE", "已取消启动器更新");
-        }
+        let release = match std::mem::replace(&mut self.update_state, UpdateState::Idle) {
+            UpdateState::Downloading {
+                release, cancel, ..
+            } => {
+                cancel.store(true, Ordering::Relaxed);
+                release
+            }
+            other => {
+                self.update_state = other;
+                return;
+            }
+        };
+
+        self.update_rx = None;
+        self.update_state = UpdateState::Available(release);
+        self.logs.push(LogLevel::Warn, "UPDATE", "已取消启动器更新");
         ctx.request_repaint();
+    }
+
+    fn handle_update_button(&mut self, ctx: &egui::Context) {
+        match self.update_state.clone() {
+            UpdateState::Downloading { .. } => self.cancel_update(ctx),
+            UpdateState::Available(release) => self.start_update(ctx, release),
+            UpdateState::Failed => self.begin_update_check(ctx),
+            UpdateState::Idle | UpdateState::Checking | UpdateState::Installing => {}
+        }
     }
 
     fn is_active(&self, branch: usize, build: usize) -> bool {
@@ -212,12 +420,12 @@ impl VicApp {
             .unwrap_or_else(|| format!("构建 #{build}"))
     }
 
-    fn sidebar(&mut self, ui: &mut Ui, now: f64) {
+    fn sidebar(&mut self, ui: &mut Ui) {
         let rect = ui.max_rect();
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, 0.0, theme::bg());
 
-        self.paint_brand(ui, rect, now);
+        self.paint_brand(ui, rect);
 
         // Hairline under the masthead and the rail heading.
         painter.line_segment(
@@ -249,16 +457,13 @@ impl VicApp {
         self.branch_list(ui, rect);
     }
 
-    fn paint_brand(&mut self, ui: &mut Ui, rect: Rect, now: f64) {
+    fn paint_brand(&mut self, ui: &mut Ui, rect: Rect) {
         let painter = ui.painter().with_clip_rect(rect);
         let header = Rect::from_min_max(
             rect.min,
             Pos2::new(rect.right(), rect.top() + theme::HEADER_H),
         );
-        let progress = self
-            .update_job
-            .map(|job| ((now - job.started) / job.duration).clamp(0.0, 1.0) as f32);
-        let updating = progress.is_some();
+        let progress = self.update_state.fill();
 
         // The whole masthead becomes the updater's progress track.
         if let Some(progress) = progress {
@@ -287,7 +492,7 @@ impl VicApp {
         painter.text(
             Pos2::new(vic_rect.right() + 8.0, base.y + 4.0),
             Align2::LEFT_CENTER,
-            format!("v{}", self.version),
+            format!("v{}", update::CURRENT_VERSION),
             theme::regular(9.5),
             theme::text_faint(),
         );
@@ -299,13 +504,23 @@ impl VicApp {
             theme::text_muted(),
         );
 
-        if let Some(progress) = progress {
+        let status: Option<(String, Color32)> = match &self.update_state {
+            UpdateState::Checking => Some(("正在检查更新…".to_owned(), theme::text_muted())),
+            UpdateState::Downloading { progress, .. } => {
+                Some((format!("正在更新 Vic · {progress}%"), theme::accent()))
+            }
+            UpdateState::Installing => Some(("正在安装更新…".to_owned(), theme::accent())),
+            UpdateState::Failed => Some(("更新检查失败，可点击重试".to_owned(), theme::accent())),
+            UpdateState::Idle | UpdateState::Available(_) => None,
+        };
+
+        if let Some((status, color)) = status {
             painter.text(
                 Pos2::new(rect.left() + 24.0, rect.top() + 82.0),
                 Align2::LEFT_CENTER,
-                format!("正在更新 Vic · {}%", (progress * 100.0).round() as u32),
+                status,
                 theme::strong(8.5),
-                theme::accent(),
+                color,
             );
         } else {
             painter.rect_filled(
@@ -318,12 +533,16 @@ impl VicApp {
             );
         }
 
-        if self.update_available || updating {
-            let label = if updating {
-                "取消".to_owned()
-            } else {
-                format!("更新至 v{UPDATE_VERSION}")
-            };
+        let button = match &self.update_state {
+            UpdateState::Available(release) => {
+                Some((format!("更新至 v{}", release.version), false))
+            }
+            UpdateState::Downloading { .. } => Some(("取消".to_owned(), true)),
+            UpdateState::Failed => Some(("重试".to_owned(), false)),
+            UpdateState::Idle | UpdateState::Checking | UpdateState::Installing => None,
+        };
+
+        if let Some((label, updating)) = button {
             let response = widgets::update_button(
                 ui,
                 update_button_rect(rect),
@@ -333,11 +552,7 @@ impl VicApp {
             );
             if response.clicked() {
                 let ctx = ui.ctx().clone();
-                if updating {
-                    self.cancel_update(&ctx);
-                } else {
-                    self.start_update(&ctx);
-                }
+                self.handle_update_button(&ctx);
             }
         }
     }
@@ -1387,7 +1602,7 @@ impl eframe::App for VicApp {
         let ctx = ui.ctx().clone();
         let now = ui.input(|i| i.time);
         self.tick_downloads(&ctx, now);
-        self.tick_update(&ctx, now);
+        self.tick_update(&ctx);
 
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, theme::bg());
@@ -1411,7 +1626,7 @@ impl eframe::App for VicApp {
                 .max_rect(sidebar_rect)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
-        self.sidebar(&mut sidebar_ui, now);
+        self.sidebar(&mut sidebar_ui);
 
         let mut detail_ui = ui.new_child(
             UiBuilder::new()
@@ -1449,15 +1664,15 @@ impl eframe::App for VicApp {
             &mut self.settings_open,
             &mut self.settings,
             &self.branches,
-            self.version,
+            update::CURRENT_VERSION,
         );
     }
 }
 
 fn update_button_rect(rect: Rect) -> Rect {
     Rect::from_min_size(
-        Pos2::new(rect.right() - 24.0 - 104.0, rect.top() + 34.0),
-        Vec2::new(104.0, 28.0),
+        Pos2::new(rect.right() - 24.0 - 124.0, rect.top() + 34.0),
+        Vec2::new(124.0, 28.0),
     )
 }
 
@@ -1537,7 +1752,7 @@ mod tests {
         assert!(button.top() >= header.top());
         assert!(button.right() < header.right());
         assert!(button.bottom() < header.top() + 72.0);
-        assert_eq!(button.width(), 104.0);
+        assert_eq!(button.width(), 124.0);
         assert_eq!(button.height(), 28.0);
     }
 

@@ -6,11 +6,12 @@ mod icon;
 mod logs;
 mod settings;
 mod theme;
+mod update;
 mod widgets;
 
 fn main() -> eframe::Result {
     let viewport = egui::ViewportBuilder::default()
-        .with_title("Vic")
+        .with_title(format!("Vic v{}", update::CURRENT_VERSION))
         .with_app_id("vic")
         .with_inner_size([1180.0 * theme::UI_SCALE, 780.0 * theme::UI_SCALE])
         .with_min_inner_size([1000.0 * theme::UI_SCALE, 680.0 * theme::UI_SCALE])

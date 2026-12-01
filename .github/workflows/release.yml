@@ -1,0 +1,170 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - release
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Prepare release version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      previous_tag: ${{ steps.version.outputs.previous_tag }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TODAY=$(TZ=Asia/Shanghai date +%Y.%-m.%-d)
+          PREV_TAG=$(gh release list --limit 1 --json tagName --jq '.[0].tagName // ""')
+          N=0
+          if [[ "$PREV_TAG" == "v${TODAY}."* ]]; then
+            N=$(( ${PREV_TAG##*.} + 1 ))
+          fi
+          VERSION="${TODAY}.${N}"
+          printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
+          printf 'tag=v%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
+          printf 'previous_tag=%s\n' "$PREV_TAG" >> "$GITHUB_OUTPUT"
+          echo "Preparing Vic ${VERSION}; previous release: ${PREV_TAG:-none}"
+
+  build:
+    name: Build (${{ matrix.artifact }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: vic-windows-x86_64.exe
+            binary: target/release/vic.exe
+          - os: ubuntu-latest
+            artifact: vic-linux-x86_64
+            binary: target/release/vic
+          - os: macos-15
+            artifact: vic-macos-aarch64
+            binary: target/release/vic
+          - os: macos-15-intel
+            artifact: vic-macos-x86_64
+            binary: target/release/vic
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux GUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libgl1-mesa-dev \
+            libudev-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build Vic
+        env:
+          VIC_VERSION: ${{ needs.prepare.outputs.version }}
+        run: cargo build --locked --release
+
+      - name: Stage release asset
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "${{ matrix.binary }}" "dist/${{ matrix.artifact }}"
+          ls -lh "dist/${{ matrix.artifact }}"
+
+      - name: Upload release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.artifact }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs:
+      - prepare
+      - build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download built assets
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: vic-*
+          merge-multiple: true
+
+      - name: Download previous catalogue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREV_TAG: ${{ needs.prepare.outputs.previous_tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "$PREV_TAG" ]; then
+            mkdir -p previous
+            gh release download "$PREV_TAG" --pattern info.json --dir previous
+          fi
+
+      - name: Generate info.json
+        run: |
+          set -euo pipefail
+          python scripts/release_info.py \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --tag "${{ needs.prepare.outputs.tag }}" \
+            --asset windows-x86_64=dist/vic-windows-x86_64.exe \
+            --asset linux-x86_64=dist/vic-linux-x86_64 \
+            --asset macos-aarch64=dist/vic-macos-aarch64 \
+            --asset macos-x86_64=dist/vic-macos-x86_64 \
+            --previous previous/info.json \
+            --output dist/info.json
+          chmod +x dist/vic-linux-x86_64 dist/vic-macos-aarch64 dist/vic-macos-x86_64
+          python -m json.tool dist/info.json > /dev/null
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" dist/* \
+            --target "$GITHUB_SHA" \
+            --title "Vic $VERSION" \
+            --notes "Automated Vic release ${VERSION}.
+
+          Built from ${GITHUB_SHA}."
