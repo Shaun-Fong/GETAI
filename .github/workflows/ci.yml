@@ -23,7 +23,9 @@ jobs:
         os:
           - ubuntu-latest
           - windows-latest
-          - macos-latest
+          # macos-latest currently points at arm64 runners that stay queued on
+          # this account; use the available Intel runner for the macOS test.
+          - macos-15-intel
 
     steps:
       - name: Check out repository

@@ -234,15 +234,22 @@ jobs:
         include:
           - os: windows-latest
             artifact: vic-windows-x86_64.exe
+            target: ""
             binary: target/release/vic.exe
           - os: ubuntu-latest
             artifact: vic-linux-x86_64
+            target: ""
             binary: target/release/vic
-          - os: macos-15
+          # macOS arm64 runners are not available to this account (they remain
+          # queued until GitHub cancels them). Cross-compile the arm64 binary
+          # from the working Intel macOS runner instead.
+          - os: macos-15-intel
             artifact: vic-macos-aarch64
-            binary: target/release/vic
+            target: aarch64-apple-darwin
+            binary: target/aarch64-apple-darwin/release/vic
           - os: macos-15-intel
             artifact: vic-macos-x86_64
+            target: ""
             binary: target/release/vic
     steps:
       - name: Check out approved/base source
@@ -263,10 +270,21 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
 
+      - name: Install Rust target
+        if: matrix.target != ''
+        run: rustup target add ${{ matrix.target }}
+
       - name: Build Vic
+        if: matrix.target == ''
         env:
           VIC_VERSION: ${{ needs.prepare.outputs.version }}
         run: cargo build --locked --release
+
+      - name: Build Vic (cross target)
+        if: matrix.target != ''
+        env:
+          VIC_VERSION: ${{ needs.prepare.outputs.version }}
+        run: cargo build --locked --release --target ${{ matrix.target }}
 
       - name: Stage release asset
         shell: bash
