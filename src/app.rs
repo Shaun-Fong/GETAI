@@ -1351,8 +1351,56 @@ impl VicApp {
             theme::strong(12.0),
             theme::text_soft(),
         );
+        let scan_rect = Rect::from_min_size(
+            Pos2::new(rect.right() - 104.0, rect.top() + 4.0),
+            Vec2::new(104.0, 28.0),
+        );
+        let scan = ui.interact(scan_rect, Id::new("vic-scan-local"), Sense::click());
+        painter.rect_filled(
+            scan_rect,
+            5.0,
+            if scan.hovered() {
+                theme::surface_hover()
+            } else {
+                theme::surface()
+            },
+        );
+        painter.rect_stroke(
+            scan_rect,
+            5.0,
+            Stroke::new(
+                1.0,
+                if scan.hovered() {
+                    theme::accent_line()
+                } else {
+                    theme::border()
+                },
+            ),
+            StrokeKind::Inside,
+        );
         painter.text(
-            Pos2::new(rect.right(), rect.top() + 18.0),
+            scan_rect.center(),
+            Align2::CENTER_CENTER,
+            "扫描本地",
+            theme::strong(9.0),
+            if scan.hovered() {
+                theme::accent()
+            } else {
+                theme::text_secondary()
+            },
+        );
+        if scan.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if scan
+            .on_hover_text("扫描本地已下载的 Victory，也可选择其他目录")
+            .clicked()
+        {
+            self.scan_local(&ui.ctx().clone());
+        }
+
+        painter.text(
+            Pos2::new(scan_rect.left() - 14.0, rect.top() + 18.0),
             Align2::RIGHT_CENTER,
             "下载后即可激活",
             theme::regular(9.0),
@@ -1713,7 +1761,47 @@ impl VicApp {
                     );
                 }
 
+                let mut current_group = String::new();
                 for parameter in &manifest.parameters {
+                    let group = if parameter.group.trim().is_empty() {
+                        "其他"
+                    } else {
+                        parameter.group.trim()
+                    };
+                    if current_group.as_str() != group {
+                        current_group = group.to_string();
+                        ui.add_space(9.0);
+                        let (heading_rect, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 26.0),
+                            egui::Sense::hover(),
+                        );
+                        let heading = ui.painter();
+                        heading.rect_filled(
+                            Rect::from_min_size(
+                                Pos2::new(heading_rect.left(), heading_rect.center().y - 6.0),
+                                Vec2::new(2.0, 12.0),
+                            ),
+                            1.0,
+                            theme::accent(),
+                        );
+                        heading.text(
+                            Pos2::new(heading_rect.left() + 10.0, heading_rect.center().y),
+                            Align2::LEFT_CENTER,
+                            group,
+                            theme::strong(11.5),
+                            theme::text_soft(),
+                        );
+                        heading.line_segment(
+                            [
+                                Pos2::new(
+                                    heading_rect.left() + 10.0 + 68.0,
+                                    heading_rect.center().y,
+                                ),
+                                Pos2::new(heading_rect.right(), heading_rect.center().y),
+                            ],
+                            Stroke::new(1.0, theme::border_soft()),
+                        );
+                    }
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         let row_w = ui.available_width();
@@ -2884,6 +2972,72 @@ impl VicApp {
         }
     }
 
+    fn scan_local(&mut self, ctx: &egui::Context) {
+        if self.branches.is_empty() {
+            self.logs.push(
+                LogLevel::Warn,
+                "SCAN",
+                "没有已加载的分支；请先联网刷新一次版本信息，再扫描本地目录",
+            );
+            return;
+        }
+
+        let roots = vec![PathBuf::from(self.settings.working_dir.trim())];
+        let mut found: Vec<(usize, usize, PathBuf)> = Vec::new();
+        for (branch_idx, branch) in self.branches.iter().enumerate() {
+            for (build_idx, build) in branch.builds.iter().enumerate() {
+                if let Some(path) = find_local_executable(&roots, &build.package) {
+                    found.push((branch_idx, build_idx, path));
+                }
+            }
+        }
+
+        if found.is_empty() {
+            if let Some(directory) = rfd::FileDialog::new()
+                .set_title("选择包含 Victory 的目录")
+                .pick_folder()
+            {
+                let selected_root = vec![directory];
+                for (branch_idx, branch) in self.branches.iter().enumerate() {
+                    for (build_idx, build) in branch.builds.iter().enumerate() {
+                        if let Some(path) = find_local_executable(&selected_root, &build.package) {
+                            found.push((branch_idx, build_idx, path));
+                        }
+                    }
+                }
+            }
+        }
+
+        if found.is_empty() {
+            self.logs.push(
+                LogLevel::Warn,
+                "SCAN",
+                "没有在本地找到已安装的 Victory；可先下载，或在选择窗口中指定目录",
+            );
+            ctx.request_repaint();
+            return;
+        }
+
+        let mut first: Option<(usize, usize)> = None;
+        for (branch_idx, build_idx, path) in &found {
+            let build = &mut self.branches[*branch_idx].builds[*build_idx];
+            build.downloaded = true;
+            build.local_exe = Some(path.clone());
+            if first.is_none() {
+                first = Some((*branch_idx, *build_idx));
+            }
+        }
+        if self.active.is_none() {
+            self.active = first.map(|(branch, build)| ActiveBuild { branch, build });
+        }
+        self.logs.push(
+            LogLevel::Success,
+            "SCAN",
+            format!("已在本地找到 {} 个可用的 Victory 构建", found.len()),
+        );
+        ctx.request_repaint();
+    }
+
     fn launch_active(&mut self, ctx: &egui::Context) {
         if self.running_game.is_some() {
             return;
@@ -2933,13 +3087,23 @@ impl VicApp {
         let package = build.package.clone();
         let values = branch.launch.values.clone();
         let working_dir = PathBuf::from(self.settings.working_dir.trim());
-        let (executable, args) = match packages::launch(&package, &working_dir, &game_path, &values)
-        {
-            Ok(launch) => launch,
-            Err(error) => {
-                self.logs
-                    .push(LogLevel::Error, "LAUNCH", format!("启动失败：{error}"));
-                return;
+        let scanned_exe = build
+            .local_exe
+            .as_ref()
+            .filter(|path| path.is_file())
+            .cloned();
+        let (executable, args) = if let Some(executable) = scanned_exe {
+            let mut args = branch.launch.manifest.args(&values);
+            args.push(game_path.to_string_lossy().into_owned());
+            (executable, args)
+        } else {
+            match packages::launch(&package, &working_dir, &game_path, &values) {
+                Ok(launch) => launch,
+                Err(error) => {
+                    self.logs
+                        .push(LogLevel::Error, "LAUNCH", format!("启动失败：{error}"));
+                    return;
+                }
             }
         };
 
@@ -2979,6 +3143,53 @@ impl VicApp {
             }
         }
     }
+}
+
+fn find_local_executable(roots: &[PathBuf], package: &Package) -> Option<PathBuf> {
+    let wanted = package.launch.executable.to_ascii_lowercase();
+    let fallback = "victory.exe";
+    for root in roots {
+        if !root.is_dir() {
+            continue;
+        }
+        if let Some(found) = find_executable_below(root, &wanted, fallback, 0) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_executable_below(
+    directory: &Path,
+    wanted: &str,
+    fallback: &str,
+    depth: usize,
+) -> Option<PathBuf> {
+    if depth > 6 {
+        return None;
+    }
+    let entries = std::fs::read_dir(directory).ok()?;
+    let mut directories = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            directories.push(path);
+        } else if file_type.is_file() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if name == wanted || (name == fallback && fallback != wanted) {
+                return Some(path);
+            }
+        }
+    }
+    for directory in directories {
+        if let Some(found) = find_executable_below(&directory, wanted, fallback, depth + 1) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 impl eframe::App for VicApp {

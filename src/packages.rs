@@ -8,7 +8,7 @@ use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::{Read, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -94,6 +94,8 @@ pub struct LaunchParameter {
     pub label: String,
     #[serde(default)]
     pub help: String,
+    #[serde(default)]
+    pub group: String,
     pub control: ParamControl,
     pub apply: ParamApply,
 }
@@ -267,10 +269,11 @@ impl Package {
         }
 
         let dir = self.install_dir(working_dir);
-        fs::create_dir_all(&dir)
-            .map_err(|error| format!("无法创建构建目录 {}：{error}", dir.display()))?;
+        let parent = dir.parent().ok_or_else(|| "构建安装目录无效".to_owned())?;
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("无法创建构建目录 {}：{error}", parent.display()))?;
         let target = self.executable_path(working_dir);
-        let part = target.with_extension("download");
+        let part = parent.join(format!(".{}.download", safe_component(&self.version)));
 
         if part.exists() {
             let _ = fs::remove_file(&part);
@@ -355,13 +358,128 @@ impl Package {
             }
         }
 
-        if target.exists() {
-            fs::remove_file(&target).map_err(|error| format!("无法更新旧的构建包：{error}"))?;
+        if is_zip_archive(&part) {
+            let result = extract_package_zip(&part, &dir, &self.launch.executable, cancel);
+            let _ = fs::remove_file(&part);
+            result?;
+        } else {
+            if dir.exists() {
+                fs::remove_dir_all(&dir).map_err(|error| format!("无法更新旧的构建包：{error}"))?;
+            }
+            fs::create_dir_all(&dir)
+                .map_err(|error| format!("无法创建构建目录 {}：{error}", dir.display()))?;
+            fs::rename(&part, &target).map_err(|error| format!("无法完成构建包安装：{error}"))?;
         }
-        fs::rename(&part, &target).map_err(|error| format!("无法完成构建包安装：{error}"))?;
+        if !target.is_file() {
+            return Err(format!("构建包中缺少启动程序 {}", self.launch.executable));
+        }
         progress(1.0);
         Ok(())
     }
+}
+
+fn is_zip_archive(path: &Path) -> bool {
+    let mut magic = [0_u8; 4];
+    File::open(path)
+        .and_then(|mut file| file.read_exact(&mut magic))
+        .map(|_| matches!(&magic, b"PK\x03\x04" | b"PK\x05\x06"))
+        .unwrap_or(false)
+}
+
+fn extract_package_zip(
+    archive_path: &Path,
+    install_dir: &Path,
+    executable: &str,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), String> {
+    let parent = install_dir
+        .parent()
+        .ok_or_else(|| "构建安装目录无效".to_owned())?;
+    let staging = parent.join(format!(
+        ".{}.extract",
+        install_dir
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_default()
+    ));
+    if staging.exists() {
+        fs::remove_dir_all(&staging).map_err(|error| format!("无法清理旧的解压目录：{error}"))?;
+    }
+    fs::create_dir_all(&staging)
+        .map_err(|error| format!("无法创建解压目录 {}：{error}", staging.display()))?;
+
+    let result = (|| {
+        let file = File::open(archive_path).map_err(|error| format!("无法打开构建包：{error}"))?;
+        let mut archive =
+            zip::ZipArchive::new(file).map_err(|error| format!("构建包不是有效的 ZIP：{error}"))?;
+        let mut total = 0_u64;
+        for index in 0..archive.len() {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("已取消安装".to_owned());
+            }
+            let mut entry = archive
+                .by_index(index)
+                .map_err(|error| format!("无法读取构建包条目：{error}"))?;
+            let Some(relative) = entry.enclosed_name() else {
+                return Err("构建包包含不安全的路径".to_owned());
+            };
+            if relative
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_)))
+            {
+                return Err("构建包包含不安全的路径".to_owned());
+            }
+            if entry.is_dir() {
+                continue;
+            }
+            if let Some(mode) = entry.unix_mode() {
+                if mode & 0o170000 == 0o120000 {
+                    return Err("构建包包含符号链接".to_owned());
+                }
+            }
+            total = total.saturating_add(entry.size());
+            if total > 2 * 1024 * 1024 * 1024 {
+                return Err("构建包解压后过大".to_owned());
+            }
+            let destination = staging.join(&relative);
+            if !destination.starts_with(&staging) {
+                return Err("构建包包含不安全的路径".to_owned());
+            }
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|error| format!("无法创建目录 {}：{error}", parent.display()))?;
+            }
+            let mut output = File::create(&destination)
+                .map_err(|error| format!("无法写入文件 {}：{error}", destination.display()))?;
+            std::io::copy(&mut entry, &mut output)
+                .map_err(|error| format!("无法解压 {}：{error}", destination.display()))?;
+        }
+
+        let executable_path = staging.join(executable);
+        if !executable_path.is_file() {
+            return Err(format!("构建包中缺少启动程序 {executable}"));
+        }
+        let mut marker = [0_u8; 2];
+        File::open(&executable_path)
+            .and_then(|mut executable_file| executable_file.read_exact(&mut marker))
+            .map_err(|error| format!("无法读取启动程序：{error}"))?;
+        if &marker != b"MZ" {
+            return Err("构建包中的启动程序不是 Windows 可执行文件".to_owned());
+        }
+
+        if install_dir.exists() {
+            fs::remove_dir_all(install_dir)
+                .map_err(|error| format!("无法更新旧的构建包：{error}"))?;
+        }
+        fs::rename(&staging, install_dir)
+            .map_err(|error| format!("无法完成构建包安装：{error}"))?;
+        Ok(())
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    result
 }
 
 pub fn package_root(working_dir: &Path) -> PathBuf {
@@ -554,5 +672,51 @@ mod tests {
     fn human_sizes_are_readable() {
         assert_eq!(human_size(1024), "1.0 KB");
         assert_eq!(human_size(3 * 1024 * 1024), "3.0 MB");
+    }
+
+    #[test]
+    fn zip_packages_extract_the_full_runtime_layout() {
+        let base = std::env::temp_dir().join(format!("vic-zip-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let archive_path = base.join("runtime.zip");
+
+        {
+            let archive_file = File::create(&archive_path).unwrap();
+            let mut writer = zip::ZipWriter::new(archive_file);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            writer
+                .start_file("vic-nvidia-victory.exe", options)
+                .unwrap();
+            writer.write_all(b"MZfake-victory").unwrap();
+            writer.add_directory("D3D12", options).unwrap();
+            writer.start_file("D3D12/D3D12Core.dll", options).unwrap();
+            writer.write_all(b"fake-d3d12").unwrap();
+            writer
+                .start_file("nvidia-sdk/Streamline/bin/x64/sl.dlss.dll", options)
+                .unwrap();
+            writer.write_all(b"fake-streamline").unwrap();
+            writer.finish().unwrap();
+        }
+
+        let install_dir = base.join("install");
+        let cancel = Arc::new(AtomicBool::new(false));
+        extract_package_zip(
+            &archive_path,
+            &install_dir,
+            "vic-nvidia-victory.exe",
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(install_dir.join("vic-nvidia-victory.exe")).unwrap(),
+            b"MZfake-victory"
+        );
+        assert!(install_dir.join("D3D12/D3D12Core.dll").is_file());
+        assert!(install_dir
+            .join("nvidia-sdk/Streamline/bin/x64/sl.dlss.dll")
+            .is_file());
+        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -16,6 +16,9 @@ pub struct Build {
     pub size: String,
     pub downloaded: bool,
     pub package: Package,
+    /// Executable found by the local scanner. `None` means use the package's
+    /// regular install location.
+    pub local_exe: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -153,6 +156,7 @@ pub fn branches_from_packages(packages: &[Package], working_dir: &Path) -> Vec<B
                 size,
                 downloaded,
                 package: package.clone(),
+                local_exe: None,
             };
             Branch {
                 owner: package.owner.clone(),

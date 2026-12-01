@@ -97,6 +97,7 @@ def build_package_entry(
     version: str,
     channel: str,
     asset_path: Path,
+    source_commit: str | None = None,
 ) -> dict[str, Any]:
     required = ("id", "name", "owner", "repo", "source_commit", "launch")
     missing = [key for key in required if not spec.get(key)]
@@ -125,7 +126,7 @@ def build_package_entry(
         "source_url": str(
             spec.get("source_url", f"https://github.com/{owner}/{repo}")
         ),
-        "source_commit": str(spec["source_commit"]),
+        "source_commit": str(source_commit or spec["source_commit"]),
         "source_branch": str(spec.get("source_branch", "main")),
         "platform": str(spec.get("platform", "windows-x86_64")),
         "license": str(spec.get("license", "GPL-3.0-or-later")),
@@ -149,10 +150,12 @@ def make_manifest(
     announcement: str = "",
     previous_packages: list[dict[str, Any]] | None = None,
     packages: list[dict[str, Any]] | None = None,
+    fingerprint: str = "",
+    vic_commit: str = "",
 ) -> dict[str, Any]:
     if channel not in CHANNELS:
         raise ValueError(f"unknown channel: {channel!r}")
-    return {
+    manifest = {
         "schema": SCHEMA,
         "channel": channel,
         "release": version,
@@ -164,6 +167,12 @@ def make_manifest(
         "launcher": build_launcher_entry(tag, version, assets),
         "packages": merge_packages(previous_packages or [], packages or []),
     }
+    if fingerprint:
+        manifest["build"] = {
+            "fingerprint": fingerprint,
+            "vic_commit": vic_commit,
+        }
+    return manifest
 
 
 def write_manifest(path: Path, manifest: dict[str, Any]) -> None:

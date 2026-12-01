@@ -1,10 +1,20 @@
 name: Release
 
 on:
+  schedule:
+    # Every hour. GitHub only runs scheduled workflows from the default branch.
+    - cron: "0 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build dev even when the source fingerprint is unchanged
+        required: false
+        type: boolean
+        default: false
   push:
     branches:
       - dev
-      - release
+      - main
 
 permissions:
   contents: write
@@ -15,21 +25,30 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  NV_REPO: trustno1-coder/VIctory-NVIDIA
+  NV_BRANCH: main
+  VIC_DEV_BRANCH: dev
 
 jobs:
   prepare:
-    name: Prepare release
+    name: Prepare
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.release.outputs.version }}
       tag: ${{ steps.release.outputs.tag }}
       channel: ${{ steps.release.outputs.channel }}
-      environment: ${{ steps.release.outputs.environment }}
+      skip: ${{ steps.release.outputs.skip }}
+      fingerprint: ${{ steps.release.outputs.fingerprint }}
+      source_commit: ${{ steps.release.outputs.source_commit }}
+      vic_commit: ${{ steps.release.outputs.vic_commit }}
       previous_tag: ${{ steps.release.outputs.previous_tag }}
       prerelease: ${{ steps.release.outputs.prerelease }}
     steps:
-      - name: Check out repository
+      - name: Check out dev source
         uses: actions/checkout@v4
+        with:
+          ref: dev
+          fetch-depth: 0
 
       - name: Validate NVIDIA launch manifest
         run: |
@@ -43,7 +62,6 @@ jobs:
           ids = [p["id"] for p in params]
           if len(ids) != len(set(ids)):
               sys.exit("duplicate launch parameter id")
-
           expected = {
               "VICTORY_AMBIENT_AIR", "VICTORY_AMBIENT",
               "VICTORY_TEXTURE_NO_WAIT", "VICTORY_RELAY", "VICTORY_WIDE_BACK",
@@ -58,25 +76,77 @@ jobs:
           missing = sorted(expected - actual)
           if missing:
               sys.exit(f"missing VICTORY_* controls: {', '.join(missing)}")
+          ungrouped = [p["id"] for p in params if not p.get("group", "").strip()]
+          if ungrouped:
+              sys.exit(f"launch parameters without group: {', '.join(ungrouped)}")
+          groups = sorted({p["group"] for p in params})
           print(f"Validated {len(params)} launch parameters ({len(actual)} VICTORY_* switches)")
+          print(f"Groups: {', '.join(groups)}")
           PY
 
-      - name: Resolve version
-        id: release
+      - name: Resolve sources
+        id: refs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TODAY=$(TZ=Asia/Shanghai date +%Y.%-m.%-d)
+          DEV_SHA=$(git rev-parse HEAD)
+          NV_SHA=$(git ls-remote "https://github.com/${NV_REPO}.git" "refs/heads/${NV_BRANCH}" | cut -f1)
+          if [ -z "$DEV_SHA" ] || [ -z "$NV_SHA" ]; then
+            echo "::error::Could not resolve Vic dev or VIctory-NVIDIA source commits"
+            exit 1
+          fi
+          printf 'dev_sha=%s\n' "$DEV_SHA" >> "$GITHUB_OUTPUT"
+          printf 'nv_sha=%s\n' "$NV_SHA" >> "$GITHUB_OUTPUT"
+          echo "Vic dev: $DEV_SHA"
+          echo "VIctory-NVIDIA: $NV_SHA"
 
-          if [ "$GITHUB_REF_NAME" = "dev" ]; then
-            VERSION="${TODAY}.${GITHUB_RUN_NUMBER}-dev.${GITHUB_RUN_ATTEMPT}"
-            TAG="dev"
-            CHANNEL="dev"
-            ENVIRONMENT="dev"
-            PREV_TAG="dev"
-            PRERELEASE="true"
-          else
+      - name: Fetch previous dev catalogue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p previous
+          if ! gh release download dev --pattern info.json --dir previous 2>/dev/null; then
+            echo "No previous dev info.json; this will be a first build"
+            rm -f previous/info.json
+          fi
+
+      - name: Compute version and fingerprint
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          FORCE: ${{ inputs.force }}
+          DEV_SHA: ${{ steps.refs.outputs.dev_sha }}
+          NV_SHA: ${{ steps.refs.outputs.nv_sha }}
+        run: |
+          set -euo pipefail
+          TODAY=$(TZ=Asia/Shanghai date +%Y.%-m.%-d)
+          MODE="dev"
+          if [ "$EVENT_NAME" = "push" ] && [ "$REF" = "refs/heads/main" ]; then
+            MODE="stable"
+          fi
+
+          PREV_DEV_VERSION=""
+          PREV_FP=""
+          PREV_SOURCE=""
+          if [ -f previous/info.json ]; then
+            PREV_DEV_VERSION=$(python -c 'import json; print(json.load(open("previous/info.json", encoding="utf-8")).get("release", ""))')
+            PREV_FP=$(python -c 'import json; print((json.load(open("previous/info.json", encoding="utf-8")).get("build") or {}).get("fingerprint", ""))')
+            PREV_SOURCE=$(python -c 'import json; p=json.load(open("previous/info.json", encoding="utf-8")).get("packages") or []; print(p[0].get("source_commit", "") if p else "")')
+          fi
+
+          if [ "$MODE" = "stable" ]; then
+            if [ ! -f previous/info.json ]; then
+              echo "::error::No dev release exists. Push a successful dev build before approving on main."
+              exit 1
+            fi
+            if [ -z "$PREV_SOURCE" ]; then
+              echo "::error::The latest dev info.json has no package source_commit."
+              exit 1
+            fi
             PREV_TAG=$(gh release list --limit 100 --json tagName,isPrerelease \
               --jq '[.[] | select(.isPrerelease == false)][0].tagName // ""')
             N=0
@@ -86,21 +156,47 @@ jobs:
             VERSION="${TODAY}.${N}"
             TAG="v${VERSION}"
             CHANNEL="stable"
-            ENVIRONMENT="release"
             PRERELEASE="false"
+            SKIP="false"
+            FINGERPRINT="$PREV_FP"
+            SOURCE_COMMIT="$PREV_SOURCE"
+            VIC_COMMIT="$DEV_SHA"
+            PREVIOUS_TAG="$PREV_TAG"
+          else
+            SPEC_HASH=$(sha256sum release/victory-nvidia.json | cut -d' ' -f1)
+            SCRIPT_HASH=$(cat scripts/update_manifest.py scripts/release_info.py Cargo.lock | sha256sum | cut -d' ' -f1)
+            FINGERPRINT=$(printf '%s\n' "$DEV_SHA" "$NV_SHA" "$SPEC_HASH" "$SCRIPT_HASH" | sha256sum | cut -d' ' -f1)
+            SKIP="false"
+            if [ "${FORCE:-false}" != "true" ] && [ "$FINGERPRINT" = "$PREV_FP" ]; then
+              SKIP="true"
+            fi
+            VERSION="${TODAY}.${GITHUB_RUN_NUMBER}-dev.${GITHUB_RUN_ATTEMPT}"
+            TAG="dev"
+            CHANNEL="dev"
+            PRERELEASE="true"
+            SOURCE_COMMIT="$NV_SHA"
+            VIC_COMMIT="$DEV_SHA"
+            PREVIOUS_TAG="dev"
           fi
 
           printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
           printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
           printf 'channel=%s\n' "$CHANNEL" >> "$GITHUB_OUTPUT"
-          printf 'environment=%s\n' "$ENVIRONMENT" >> "$GITHUB_OUTPUT"
-          printf 'previous_tag=%s\n' "$PREV_TAG" >> "$GITHUB_OUTPUT"
+          printf 'skip=%s\n' "$SKIP" >> "$GITHUB_OUTPUT"
+          printf 'fingerprint=%s\n' "$FINGERPRINT" >> "$GITHUB_OUTPUT"
+          printf 'source_commit=%s\n' "$SOURCE_COMMIT" >> "$GITHUB_OUTPUT"
+          printf 'vic_commit=%s\n' "$VIC_COMMIT" >> "$GITHUB_OUTPUT"
+          printf 'previous_tag=%s\n' "$PREVIOUS_TAG" >> "$GITHUB_OUTPUT"
           printf 'prerelease=%s\n' "$PRERELEASE" >> "$GITHUB_OUTPUT"
-          echo "Preparing Vic ${VERSION} (${CHANNEL}); previous: ${PREV_TAG:-none}"
+          echo "Mode: $CHANNEL; version: $VERSION; skip: $SKIP"
+          echo "Fingerprint: $FINGERPRINT"
+          echo "NVIDIA source: $SOURCE_COMMIT"
+          echo "Vic source: $VIC_COMMIT"
 
   build-vic:
     name: Build Vic (${{ matrix.artifact }})
     needs: prepare
+    if: needs.prepare.outputs.skip != 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -120,24 +216,17 @@ jobs:
             artifact: vic-macos-x86_64
             binary: target/release/vic
     steps:
-      - name: Check out repository
+      - name: Check out approved/base source
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.vic_commit }}
 
-      - name: Install Linux GUI dependencies
+      - name: Install Linux GUI build dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config \
-            libxkbcommon-dev \
-            libwayland-dev \
-            libx11-dev \
-            libxcb1-dev \
-            libxcb-render0-dev \
-            libxcb-shape0-dev \
-            libxcb-xfixes0-dev \
-            libgl1-mesa-dev \
-            libudev-dev
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libxcb1-dev libgl1-mesa-dev libudev-dev pkg-config
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -155,7 +244,6 @@ jobs:
         run: |
           mkdir -p dist
           cp "${{ matrix.binary }}" "dist/${{ matrix.artifact }}"
-          ls -lh "dist/${{ matrix.artifact }}"
 
       - name: Upload release asset
         uses: actions/upload-artifact@v4
@@ -167,14 +255,15 @@ jobs:
   build-victory-nvidia:
     name: Build VIctory-NVIDIA
     needs: prepare
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev'
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Check out VIctory-NVIDIA
         uses: actions/checkout@v4
         with:
-          repository: trustno1-coder/VIctory-NVIDIA
-          ref: 63b902fe1720a5188ee79d94a88c8de0470f6349
+          repository: ${{ env.NV_REPO }}
+          ref: ${{ needs.prepare.outputs.source_commit }}
           path: victory-nvidia
 
       - name: Install Rust toolchain
@@ -197,32 +286,62 @@ jobs:
           if ($bytes.Length -lt 1024) { throw "victory.exe is unexpectedly small" }
           .\target\release\victory.exe play --help | Out-Host
 
-      - name: Stage release asset
+      - name: Bundle runtime files
+        working-directory: victory-nvidia
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item victory-nvidia\target\release\victory.exe dist\vic-nvidia-victory.exe
-          Get-Item dist\vic-nvidia-victory.exe | Format-List Name,Length
+          $ErrorActionPreference = 'Stop'
+          $workspace = $env:GITHUB_WORKSPACE
+          $stage = Join-Path $workspace 'dist\stage'
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force $stage | Out-Null
+
+          .\scripts\get-nvidia-sdks.ps1 -To (Join-Path $stage 'nvidia-sdk')
+          .\scripts\get-amd-fsr.ps1 -To (Join-Path $stage 'fidelityfx')
+          .\scripts\get-d3d12.ps1 -To (Join-Path $stage 'D3D12')
+
+          Copy-Item target\release\victory.exe (Join-Path $stage 'vic-nvidia-victory.exe')
+          Copy-Item LICENSE (Join-Path $stage 'VIctory-NVIDIA-LICENSE.txt') -ErrorAction SilentlyContinue
+
+          @"
+          VIctory-NVIDIA runtime package
+          ==============================
+          This package includes the NVIDIA Streamline, AMD FidelityFX and
+          Microsoft D3D12 runtime files required by VIctory-NVIDIA.
+          Their respective licence files are stored beside the DLLs.
+          Source: https://github.com/$env:NV_REPO
+          Commit: ${{ needs.prepare.outputs.source_commit }}
+          Built by Vic: ${{ needs.prepare.outputs.version }}
+          "@ | Set-Content (Join-Path $stage 'RUNTIME-README.txt') -Encoding utf8
+
+          $zip = Join-Path $workspace 'dist\vic-nvidia-runtime.zip'
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+          $size = (Get-Item $zip).Length
+          if ($size -lt 50MB) { throw "runtime archive is unexpectedly small: $size bytes" }
+          Write-Host ("Runtime archive: {0:N1} MB" -f ($size / 1MB))
 
       - name: Upload release asset
         uses: actions/upload-artifact@v4
         with:
           name: asset-victory-nvidia
-          path: dist/vic-nvidia-victory.exe
+          path: dist/vic-nvidia-runtime.zip
           if-no-files-found: error
 
-  publish:
-    name: Publish (${{ needs.prepare.outputs.channel }})
+  publish-dev:
+    name: Publish dev
     needs:
       - prepare
       - build-vic
       - build-victory-nvidia
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    environment: ${{ needs.prepare.outputs.environment }}
     steps:
-      - name: Check out repository
+      - name: Check out source
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.vic_commit }}
 
       - name: Download built assets
         uses: actions/download-artifact@v4
@@ -231,19 +350,13 @@ jobs:
           pattern: asset-*
           merge-multiple: true
 
-      - name: Download previous catalogue
+      - name: Download previous dev catalogue
         env:
           GH_TOKEN: ${{ github.token }}
-          PREV_TAG: ${{ needs.prepare.outputs.previous_tag }}
         run: |
           set -euo pipefail
           mkdir -p previous
-          if [ -z "$PREV_TAG" ]; then
-            echo "First release; no previous catalogue"
-            exit 0
-          fi
-          if ! gh release download "$PREV_TAG" --pattern info.json --dir previous 2>/dev/null; then
-            echo "No info.json on $PREV_TAG; starting with an empty package catalogue"
+          if ! gh release download dev --pattern info.json --dir previous 2>/dev/null; then
             rm -f previous/info.json
           fi
 
@@ -252,6 +365,9 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           TAG: ${{ needs.prepare.outputs.tag }}
           CHANNEL: ${{ needs.prepare.outputs.channel }}
+          FINGERPRINT: ${{ needs.prepare.outputs.fingerprint }}
+          SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
+          VIC_COMMIT: ${{ needs.prepare.outputs.vic_commit }}
         run: |
           set -euo pipefail
           ANNOUNCEMENT_ARGS=()
@@ -266,11 +382,14 @@ jobs:
             --version "$VERSION" \
             --tag "$TAG" \
             --channel "$CHANNEL" \
+            --fingerprint "$FINGERPRINT" \
+            --source-commit "$SOURCE_COMMIT" \
+            --vic-commit "$VIC_COMMIT" \
             --asset windows-x86_64=dist/vic-windows-x86_64.exe \
             --asset linux-x86_64=dist/vic-linux-x86_64 \
             --asset macos-aarch64=dist/vic-macos-aarch64 \
             --asset macos-x86_64=dist/vic-macos-x86_64 \
-            --package release/victory-nvidia.json=dist/vic-nvidia-victory.exe \
+            --package release/victory-nvidia.json=dist/vic-nvidia-runtime.zip \
             "${ANNOUNCEMENT_ARGS[@]}" \
             "${PREVIOUS_ARGS[@]}" \
             --output dist/info.json
@@ -278,30 +397,107 @@ jobs:
           python -m json.tool dist/info.json > /dev/null
           ls -lh dist
 
-      - name: Publish GitHub release
+      - name: Publish dev release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.prepare.outputs.version }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-          CHANNEL: ${{ needs.prepare.outputs.channel }}
-          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          VIC_COMMIT: ${{ needs.prepare.outputs.vic_commit }}
         run: |
           set -euo pipefail
-          NOTES="Automated Vic ${CHANNEL} release ${VERSION}.
+          gh release delete dev --yes --cleanup-tag 2>/dev/null || true
+          git push origin :refs/tags/dev 2>/dev/null || true
+          gh release create dev dist/* \
+            --target "$VIC_COMMIT" \
+            --title "Vic Dev ${VERSION}" \
+            --prerelease \
+            --notes "Automated dev build ${VERSION} from ${VIC_COMMIT}."
 
-          Built from ${GITHUB_SHA}."
+  publish-stable:
+    name: Publish stable (main approval)
+    needs:
+      - prepare
+      - build-vic
+    if: needs.prepare.outputs.channel == 'stable'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out approved dev source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.vic_commit }}
 
-          if [ "$CHANNEL" = "dev" ]; then
-            gh release delete dev --yes --cleanup-tag 2>/dev/null || true
-            git push origin :refs/tags/dev 2>/dev/null || true
-            gh release create dev dist/* \
-              --target "$GITHUB_SHA" \
-              --title "Vic Dev ${VERSION}" \
-              --prerelease \
-              --notes "$NOTES"
-          else
-            gh release create "$TAG" dist/* \
-              --target "$GITHUB_SHA" \
-              --title "Vic ${VERSION}" \
-              --notes "$NOTES"
+      - name: Download Vic assets
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: asset-vic-*
+          merge-multiple: true
+
+      - name: Download tested NVIDIA package and dev manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dev-info
+          gh release download dev --pattern 'vic-nvidia-runtime.zip' --dir dist
+          gh release download dev --pattern 'info.json' --dir dev-info
+
+      - name: Download previous stable catalogue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREV_TAG: ${{ needs.prepare.outputs.previous_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p previous
+          if [ -n "$PREV_TAG" ]; then
+            gh release download "$PREV_TAG" --pattern info.json --dir previous 2>/dev/null || true
           fi
+
+      - name: Generate info.json
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          FINGERPRINT: ${{ needs.prepare.outputs.fingerprint }}
+          SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
+          VIC_COMMIT: ${{ needs.prepare.outputs.vic_commit }}
+        run: |
+          set -euo pipefail
+          ANNOUNCEMENT_ARGS=()
+          if [ -f announcement.txt ]; then
+            ANNOUNCEMENT_ARGS=(--announcement-file announcement.txt)
+          fi
+          PREVIOUS_ARGS=()
+          if [ -f previous/info.json ]; then
+            PREVIOUS_ARGS=(--previous previous/info.json)
+          fi
+          python scripts/release_info.py \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --channel "$CHANNEL" \
+            --fingerprint "$FINGERPRINT" \
+            --source-commit "$SOURCE_COMMIT" \
+            --vic-commit "$VIC_COMMIT" \
+            --asset windows-x86_64=dist/vic-windows-x86_64.exe \
+            --asset linux-x86_64=dist/vic-linux-x86_64 \
+            --asset macos-aarch64=dist/vic-macos-aarch64 \
+            --asset macos-x86_64=dist/vic-macos-x86_64 \
+            --package release/victory-nvidia.json=dist/vic-nvidia-runtime.zip \
+            "${ANNOUNCEMENT_ARGS[@]}" \
+            "${PREVIOUS_ARGS[@]}" \
+            --output dist/info.json
+          chmod +x dist/vic-linux-x86_64 dist/vic-macos-aarch64 dist/vic-macos-x86_64
+          python -m json.tool dist/info.json > /dev/null
+          ls -lh dist
+
+      - name: Publish stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          VIC_COMMIT: ${{ needs.prepare.outputs.vic_commit }}
+        run: |
+          set -euo pipefail
+          gh release create "v${VERSION}" dist/* \
+            --target "$VIC_COMMIT" \
+            --title "Vic ${VERSION}" \
+            --notes "Stable release ${VERSION}, approved by a main-branch push. Built from dev ${VIC_COMMIT}; NVIDIA package is the exact dev-tested ${FINGERPRINT:-asset}."

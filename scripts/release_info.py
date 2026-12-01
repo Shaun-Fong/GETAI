@@ -60,7 +60,22 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         type=parse_package,
         metavar="SPEC=ASSET",
-        help="Victory package metadata JSON and its built executable",
+        help="Victory package metadata JSON and its built executable/archive",
+    )
+    parser.add_argument(
+        "--source-commit",
+        default="",
+        help="override the source commit recorded in every package",
+    )
+    parser.add_argument(
+        "--fingerprint",
+        default="",
+        help="build fingerprint used by the scheduled workflow to skip unchanged builds",
+    )
+    parser.add_argument(
+        "--vic-commit",
+        default="",
+        help="Vic source commit recorded in the build metadata",
     )
     parser.add_argument(
         "--announcement",
@@ -137,6 +152,7 @@ def main() -> int:
                     version=args.version,
                     channel=channel,
                     asset_path=asset_path,
+                    source_commit=args.source_commit or None,
                 )
             )
         except (OSError, ValueError, json.JSONDecodeError) as error:
@@ -151,6 +167,8 @@ def main() -> int:
             announcement=announcement,
             previous_packages=previous_packages,
             packages=packages,
+            fingerprint=args.fingerprint,
+            vic_commit=args.vic_commit,
         )
         write_manifest(args.output, manifest)
     except (OSError, ValueError) as error:
