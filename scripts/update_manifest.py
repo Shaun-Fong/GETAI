@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,6 +17,7 @@ REPO = "Shaun-Fong/GETAI"
 RELEASE_PREFIX = f"https://github.com/{REPO}/releases/download"
 SCHEMA = 2
 CHANNELS = ("stable", "dev")
+PACKAGE_VERSION_SUFFIX = re.compile(r"-dev\.\d+$")
 PLATFORMS = (
     "windows-x86_64",
     "linux-x86_64",
@@ -42,6 +44,16 @@ def file_meta(path: Path) -> dict[str, Any]:
     if not path.is_file():
         raise FileNotFoundError(path)
     return {"sha256": sha256_file(path), "size": path.stat().st_size}
+
+
+def package_version(version: str) -> str:
+    """Package versions mirror the release date but never the dev suffix.
+
+    The launcher keeps the channel suffix (e.g. 2026.12.2.23-dev.1), while
+    branch packages are addressed as stable-looking versions. The channel is
+    already carried separately in each package entry.
+    """
+    return PACKAGE_VERSION_SUFFIX.sub("", version.strip())
 
 
 def build_launcher_entry(
@@ -89,6 +101,8 @@ def merge_packages(
         version = entry.get("version")
         if not isinstance(version, str) or not version.strip():
             raise ValueError(f"package {package_id} from {source} is missing a version")
+        version = package_version(version)
+        entry = {**entry, "version": version}
         source_commit = entry.get("source_commit")
         if not isinstance(source_commit, str) or not source_commit.strip():
             # Older manifests may lack a source commit. Do not collapse those
@@ -188,7 +202,7 @@ def build_package_entry(
         "source_branch": str(spec.get("source_branch", "main")),
         "platform": str(spec.get("platform", "windows-x86_64")),
         "license": str(spec.get("license", "GPL-3.0-or-later")),
-        "version": version,
+        "version": package_version(version),
         "channel": channel,
         "built_at": built_at,
         "tags": [str(tag) for tag in spec.get("tags", [])],
