@@ -27,10 +27,10 @@ pub const CURRENT_VERSION: &str = match option_env!("VIC_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
-const STABLE_INFO_URL: &str =
-    "https://gh-proxy.org/https://github.com/Shaun-Fong/GETAI/releases/latest/download/info.json";
-const DEV_INFO_URL: &str =
-    "https://gh-proxy.org/https://github.com/Shaun-Fong/GETAI/releases/download/dev-latest/info.json";
+const STABLE_LAUNCHER_URL: &str = "https://gh-proxy.org/https://github.com/Shaun-Fong/GETAI/releases/download/launcher-info-stable/launcher.json";
+const DEV_LAUNCHER_URL: &str = "https://gh-proxy.org/https://github.com/Shaun-Fong/GETAI/releases/download/launcher-info-dev/launcher.json";
+const STABLE_PACKAGES_URL: &str = "https://gh-proxy.org/https://github.com/Shaun-Fong/GETAI/releases/download/packages-info-stable/packages.json";
+const DEV_PACKAGES_URL: &str = "https://gh-proxy.org/https://github.com/Shaun-Fong/GETAI/releases/download/packages-info-dev/packages.json";
 const RELEASE_PREFIX: &str = "https://github.com/Shaun-Fong/GETAI/releases/download/";
 const PROXY_PREFIX: &str = "https://gh-proxy.org/";
 const USER_AGENT: &str = concat!("Vic-Updater/", env!("CARGO_PKG_VERSION"));
@@ -72,10 +72,17 @@ impl Channel {
         }
     }
 
-    fn info_url(self) -> &'static str {
+    fn launcher_url(self) -> &'static str {
         match self {
-            Self::Stable => STABLE_INFO_URL,
-            Self::Dev => DEV_INFO_URL,
+            Self::Stable => STABLE_LAUNCHER_URL,
+            Self::Dev => DEV_LAUNCHER_URL,
+        }
+    }
+
+    fn packages_url(self) -> &'static str {
+        match self {
+            Self::Stable => STABLE_PACKAGES_URL,
+            Self::Dev => DEV_PACKAGES_URL,
         }
     }
 }
@@ -257,6 +264,15 @@ struct InfoFile {
 }
 
 #[derive(Deserialize)]
+struct PackagesFile {
+    schema: u32,
+    #[serde(default)]
+    channel: String,
+    #[serde(default)]
+    packages: Vec<Package>,
+}
+
+#[derive(Deserialize)]
 struct LauncherInfo {
     version: String,
     files: BTreeMap<String, DownloadEntry>,
@@ -271,36 +287,74 @@ struct DownloadEntry {
     size: Option<u64>,
 }
 
-pub fn check_latest(channel: Channel) -> Result<CheckResult, String> {
-    let current = Version::parse(CURRENT_VERSION)
-        .map_err(|error| format!("当前启动器版本号无效：{error}"))?;
-    let url = info_url(channel);
+fn fetch_text(url: &str, allow_404: bool) -> Result<Option<String>, String> {
     let agent = http_agent(Duration::from_secs(30));
-
     let mut response = match agent
-        .get(&url)
+        .get(url)
         .header("User-Agent", USER_AGENT)
         .header("Cache-Control", "no-cache")
         .call()
     {
         Ok(response) => response,
-        Err(ureq::Error::StatusCode(404)) => {
-            return Ok(CheckResult {
-                outcome: CheckOutcome::NoRelease,
-                announcement: None,
-                packages: Vec::new(),
-                channel,
-            });
-        }
+        Err(ureq::Error::StatusCode(404)) if allow_404 => return Ok(None),
         Err(error) => return Err(format!("获取更新信息失败：{error}")),
     };
-
     let body = response
         .body_mut()
         .read_to_string()
         .map_err(|error| format!("读取更新信息失败：{error}"))?;
+    Ok(Some(body))
+}
 
-    parse_latest(&body, &current, channel)
+pub fn check_latest(channel: Channel) -> Result<CheckResult, String> {
+    let current = Version::parse(CURRENT_VERSION)
+        .map_err(|error| format!("当前启动器版本号无效：{error}"))?;
+    let launcher_url = format!("{}?t={}", channel.launcher_url(), now_millis());
+    let Some(launcher_body) = fetch_text(&launcher_url, true)? else {
+        return Ok(CheckResult {
+            outcome: CheckOutcome::NoRelease,
+            announcement: None,
+            packages: Vec::new(),
+            channel,
+        });
+    };
+    let mut result = parse_latest(&launcher_body, &current, channel)?;
+
+    let packages_url = format!("{}?t={}", channel.packages_url(), now_millis());
+    let Some(packages_body) = fetch_text(&packages_url, false)? else {
+        return Err("构建包清单不存在".to_owned());
+    };
+    result.packages = parse_packages(&packages_body, channel)?;
+    Ok(result)
+}
+
+fn now_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or_default()
+}
+
+fn parse_packages(body: &str, channel: Channel) -> Result<Vec<Package>, String> {
+    let info: PackagesFile =
+        serde_json::from_str(body).map_err(|error| format!("构建包清单格式错误：{error}"))?;
+    if info.schema != INFO_SCHEMA {
+        return Err(format!(
+            "构建包清单版本不受支持：{}（需要 {}）",
+            info.schema, INFO_SCHEMA
+        ));
+    }
+    if !info.channel.is_empty() && info.channel != channel.label() {
+        return Err(format!(
+            "构建包频道不匹配：期望 {}，实际 {}",
+            channel.label(),
+            info.channel
+        ));
+    }
+    for package in &info.packages {
+        validate_package(package)?;
+    }
+    Ok(info.packages)
 }
 
 fn parse_latest(body: &str, current: &Version, channel: Channel) -> Result<CheckResult, String> {
@@ -459,12 +513,15 @@ fn validate_launch(launch: &crate::packages::LaunchManifest) -> Result<(), Strin
             }
         }
         if let ParamApply::Set { name } = &parameter.apply {
-            let valid = name.starts_with("VICTORY_")
+            let known_prefix = ["VICTORY_", "DARNER_", "LEONIDA_"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix));
+            let valid = known_prefix
                 && name
                     .chars()
                     .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_');
             if !valid {
-                return Err(format!("启动参数 {} 的 VICTORY_* 名称无效", parameter.id));
+                return Err(format!("启动参数 {} 的 --set 名称无效", parameter.id));
             }
         }
     }
@@ -502,14 +559,6 @@ pub fn proxy_url(url: &str) -> String {
     } else {
         format!("{PROXY_PREFIX}{url}")
     }
-}
-
-fn info_url(channel: Channel) -> String {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or(0);
-    format!("{}?t={stamp}", channel.info_url())
 }
 
 fn validate_release_url(url: &str) -> Result<(), String> {
