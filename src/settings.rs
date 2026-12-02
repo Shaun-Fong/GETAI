@@ -503,10 +503,15 @@ fn draw_general(ui: &mut Ui, painter: &egui::Painter, content_rect: Rect, settin
             "关闭时只显示已审核的构建，开启后列出全部版本",
             &mut settings.show_all_versions,
         ),
+        (
+            "关闭防火墙检测",
+            "开启后跳过启动前的防火墙检查与阻止规则添加",
+            &mut settings.disable_firewall_check,
+        ),
     ];
 
     let row_top = content_rect.top() + 112.0;
-    let row_h = 66.0;
+    let row_h = 58.0;
     let row_count = rows.len();
     for (slot, (title, description, value)) in rows.iter_mut().enumerate() {
         let row = Rect::from_min_max(
