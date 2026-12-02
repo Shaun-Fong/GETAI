@@ -91,6 +91,9 @@ pub struct Settings {
     pub working_dir: String,
     pub background: String,
     pub font_scale: f32,
+    /// Per-branch cache overrides, keyed by package id. Empty/missing means
+    /// the default `packages/<owner_repo>/cache` directory.
+    pub cache_paths: BTreeMap<String, String>,
 }
 
 impl Settings {
@@ -156,6 +159,7 @@ impl Default for Settings {
             working_dir: default_working_dir(),
             background: String::new(),
             font_scale: 1.2,
+            cache_paths: BTreeMap::new(),
         }
     }
 }
