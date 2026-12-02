@@ -8,6 +8,7 @@ mod icon;
 mod logs;
 mod packages;
 mod settings;
+mod storage;
 mod theme;
 mod update;
 mod widgets;
