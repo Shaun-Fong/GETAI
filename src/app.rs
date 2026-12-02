@@ -20,6 +20,7 @@ use egui::{
 };
 
 use crate::data::{ActiveBuild, Branch, Settings};
+use crate::firewall;
 use crate::gamecheck::{self, CheckEvent, CheckMode, IntegrityReport};
 use crate::logs::{LogBook, LogLevel};
 use crate::packages::{self, Package};
@@ -27,7 +28,7 @@ use crate::saves;
 use crate::settings;
 use crate::storage::{self, CacheStats};
 use crate::theme;
-use crate::update::{self, Channel, CheckOutcome, CheckResult, Release};
+use crate::update::{self, CheckOutcome, CheckResult, Release};
 use crate::widgets::{self, ActionVariant, WindowControl};
 
 const BRANCH_ROW_H: f32 = 118.0;
@@ -164,6 +165,29 @@ struct ToolsNotice {
     text: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FirewallAction {
+    Check,
+    Repair,
+}
+
+enum FirewallMessage {
+    Checked {
+        target: PathBuf,
+        result: Result<firewall::Status, String>,
+    },
+    Repaired {
+        target: PathBuf,
+        result: Result<firewall::Status, String>,
+    },
+}
+
+struct FirewallJob {
+    target: PathBuf,
+    action: FirewallAction,
+    rx: Receiver<FirewallMessage>,
+}
+
 struct VictoryOutput {
     line: String,
     stderr: bool,
@@ -194,7 +218,6 @@ pub struct VicApp {
     update_rx: Option<Receiver<UpdateMessage>>,
     next_catalog_refresh: f64,
     refresh_cooldown_until: f64,
-    channel: Channel,
     settings_open: bool,
     settings_page: settings::Page,
     settings: Settings,
@@ -217,6 +240,10 @@ pub struct VicApp {
     cache_notice: Option<CacheNotice>,
     save_job: Option<SaveJob>,
     tools_notice: Option<ToolsNotice>,
+    firewall_target: Option<PathBuf>,
+    firewall_status: Option<firewall::Status>,
+    firewall_job: Option<FirewallJob>,
+    firewall_error: Option<String>,
 }
 
 impl VicApp {
@@ -224,7 +251,6 @@ impl VicApp {
         theme::install(&cc.egui_ctx);
         cc.egui_ctx.set_zoom_factor(theme::UI_SCALE);
 
-        let channel = Channel::detect();
         let logs = LogBook::demo(update::CURRENT_VERSION, 0);
         let (download_tx, download_rx) = mpsc::channel();
         let app_icon = crate::icon::app_icon();
@@ -254,7 +280,6 @@ impl VicApp {
             update_rx: None,
             next_catalog_refresh: 0.0,
             refresh_cooldown_until: 0.0,
-            channel,
             settings_open: false,
             settings_page: settings::Page::General,
             settings: Settings::load(),
@@ -277,6 +302,10 @@ impl VicApp {
             cache_notice: None,
             save_job: None,
             tools_notice: None,
+            firewall_target: None,
+            firewall_status: None,
+            firewall_job: None,
+            firewall_error: None,
         };
         theme::set_font_scale(app.settings.font_scale);
         app.background_texture = load_background(&cc.egui_ctx, &app.settings.background);
@@ -467,6 +496,194 @@ impl VicApp {
         }
         if self.save_job.is_some() {
             ctx.request_repaint_after(Duration::from_millis(120));
+        }
+    }
+
+    fn active_launch_exe(&self) -> Option<PathBuf> {
+        let active = self.active?;
+        let branch = self.branches.get(active.branch)?;
+        let build = branch.builds.get(active.build)?;
+        if let Some(local) = build.local_exe.as_ref() {
+            if local.is_file() {
+                return Some(firewall::normalized_executable(local));
+            }
+        }
+        let working = PathBuf::from(self.settings.working_dir.trim());
+        let candidate = build.package.executable_path(&working);
+        candidate
+            .is_file()
+            .then(|| firewall::normalized_executable(&candidate))
+    }
+
+    fn firewall_launch_ok(&self) -> bool {
+        if !firewall::supported() {
+            return true;
+        }
+        let Some(target) = self.active_launch_exe() else {
+            return true;
+        };
+        self.firewall_target.as_deref() == Some(target.as_path())
+            && self
+                .firewall_status
+                .as_ref()
+                .is_some_and(firewall::Status::protected)
+    }
+
+    fn firewall_needs_attention(&self) -> bool {
+        firewall::supported() && self.active_launch_exe().is_some() && !self.firewall_launch_ok()
+    }
+
+    fn start_firewall_check(&mut self, ctx: &egui::Context) {
+        if !firewall::supported() || self.firewall_job.is_some() {
+            return;
+        }
+        let Some(target) = self.active_launch_exe() else {
+            return;
+        };
+        self.firewall_error = None;
+        let (tx, rx) = mpsc::channel();
+        let worker_target = target.clone();
+        let worker_ctx = ctx.clone();
+        let spawn = std::thread::Builder::new()
+            .name("vic-firewall-check".to_owned())
+            .spawn(move || {
+                let result = firewall::check(&worker_target);
+                let _ = tx.send(FirewallMessage::Checked {
+                    target: worker_target,
+                    result,
+                });
+                worker_ctx.request_repaint();
+            });
+        if let Err(error) = spawn {
+            self.firewall_error = Some(format!("无法启动防火墙检查：{error}"));
+            return;
+        }
+        self.firewall_job = Some(FirewallJob {
+            target,
+            action: FirewallAction::Check,
+            rx,
+        });
+    }
+
+    fn start_firewall_repair(&mut self, ctx: &egui::Context) {
+        if !firewall::supported() || self.firewall_job.is_some() {
+            return;
+        }
+        let Some(target) = self.active_launch_exe() else {
+            return;
+        };
+        self.firewall_error = None;
+        let (tx, rx) = mpsc::channel();
+        let worker_target = target.clone();
+        let worker_ctx = ctx.clone();
+        let spawn = std::thread::Builder::new()
+            .name("vic-firewall-repair".to_owned())
+            .spawn(move || {
+                let result =
+                    firewall::repair(&worker_target).and_then(|()| firewall::check(&worker_target));
+                let _ = tx.send(FirewallMessage::Repaired {
+                    target: worker_target,
+                    result,
+                });
+                worker_ctx.request_repaint();
+            });
+        if let Err(error) = spawn {
+            self.firewall_error = Some(format!("无法启动防火墙修复：{error}"));
+            self.logs.push(
+                LogLevel::Error,
+                "FIREWALL",
+                format!("无法启动防火墙修复线程：{error}"),
+            );
+            return;
+        }
+        self.firewall_job = Some(FirewallJob {
+            target: target.clone(),
+            action: FirewallAction::Repair,
+            rx,
+        });
+        self.logs.push(
+            LogLevel::Info,
+            "FIREWALL",
+            format!(
+                "正在请求管理员权限，为 {} 开启防火墙并添加阻止规则",
+                target.display()
+            ),
+        );
+    }
+
+    fn tick_firewall(&mut self, ctx: &egui::Context) {
+        if !firewall::supported() {
+            return;
+        }
+
+        let desired = self.active_launch_exe();
+        if desired != self.firewall_target {
+            self.firewall_target = desired;
+            self.firewall_status = None;
+            self.firewall_error = None;
+            self.firewall_job = None;
+            if self.firewall_target.is_some() {
+                self.start_firewall_check(ctx);
+            }
+        }
+
+        let done = self
+            .firewall_job
+            .as_ref()
+            .and_then(|job| match job.rx.try_recv() {
+                Ok(FirewallMessage::Checked { target, result })
+                | Ok(FirewallMessage::Repaired { target, result }) => {
+                    Some((job.action, target, result))
+                }
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some((
+                    job.action,
+                    job.target.clone(),
+                    Err("防火墙操作线程意外退出".to_owned()),
+                )),
+            });
+        if let Some((action, target, result)) = done {
+            self.firewall_job = None;
+            if self.firewall_target.as_deref() != Some(target.as_path()) {
+                return;
+            }
+            match result {
+                Ok(status) => {
+                    let was_protected = self
+                        .firewall_status
+                        .as_ref()
+                        .is_some_and(firewall::Status::protected);
+                    self.firewall_status = Some(status.clone());
+                    self.firewall_error = None;
+                    if status.protected() && !was_protected {
+                        self.logs.push(
+                            LogLevel::Success,
+                            "FIREWALL",
+                            format!(
+                                "防火墙保护已启用：{} 已禁止入站与出站联网",
+                                target.file_name().unwrap_or_default().to_string_lossy()
+                            ),
+                        );
+                    } else if action == FirewallAction::Repair {
+                        self.logs
+                            .push(LogLevel::Success, "FIREWALL", "防火墙与阻止规则已更新");
+                    }
+                }
+                Err(error) => {
+                    self.firewall_status = None;
+                    self.firewall_error = Some(error.clone());
+                    self.logs.push(
+                        LogLevel::Error,
+                        "FIREWALL",
+                        format!("防火墙保护未完成：{error}"),
+                    );
+                }
+            }
+            ctx.request_repaint();
+        }
+
+        if self.firewall_job.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(150));
         }
     }
 
@@ -748,8 +965,13 @@ impl VicApp {
             })
             .collect();
 
+        let visible_packages: Vec<Package> = packages
+            .iter()
+            .filter(|package| self.settings.show_all_versions || package.reviewed)
+            .cloned()
+            .collect();
         let mut branches = crate::data::branches_from_packages(
-            packages,
+            &visible_packages,
             Path::new(self.settings.working_dir.trim()),
         );
 
@@ -1146,11 +1368,10 @@ impl VicApp {
         let (tx, rx) = mpsc::channel();
         self.update_rx = Some(rx);
         let ctx = ctx.clone();
-        let channel = self.channel;
         let spawn = std::thread::Builder::new()
             .name("vic-update-check".to_owned())
             .spawn(move || {
-                let _ = tx.send(UpdateMessage::Checked(update::check_latest(channel)));
+                let _ = tx.send(UpdateMessage::Checked(update::check_latest()));
                 ctx.request_repaint();
             });
 
@@ -1224,9 +1445,7 @@ impl VicApp {
                             outcome,
                             announcement,
                             packages,
-                            channel,
                         } = result;
-                        self.channel = channel;
                         if !matches!(&outcome, CheckOutcome::NoRelease) {
                             self.packages = packages.clone();
                             self.apply_catalogue(&packages);
@@ -1511,19 +1730,11 @@ impl VicApp {
         let version_rect = painter.text(
             Pos2::new(text_x, version_y),
             Align2::LEFT_CENTER,
-            format!("v{}", update::CURRENT_VERSION),
+            format!("v{}", update::display_version()),
             theme::regular(10.5),
             theme::text_faint(),
         );
-        if self.channel.is_dev() {
-            painter.text(
-                Pos2::new(version_rect.right() + 6.0, version_y),
-                Align2::LEFT_CENTER,
-                "DEV",
-                theme::strong(8.0),
-                theme::accent(),
-            );
-        }
+        let _ = version_rect;
         painter.text(
             Pos2::new(text_x, rect.top() + 46.0),
             Align2::LEFT_CENTER,
@@ -4042,6 +4253,70 @@ impl VicApp {
         }
     }
 
+    fn paint_firewall_gate(&mut self, ui: &mut Ui, left: f32, top: f32, _time: f32) {
+        let job_action = self.firewall_job.as_ref().map(|job| job.action);
+        let status = self.firewall_status.clone();
+        let error = self.firewall_error.clone();
+        let painter = ui.painter();
+        let color = theme::close_hover();
+        let reason = if job_action == Some(FirewallAction::Repair) {
+            "正在请求管理员权限，请在 UAC 中确认".to_owned()
+        } else if job_action == Some(FirewallAction::Check) {
+            "正在检查系统防火墙和当前构建的阻止规则…".to_owned()
+        } else if let Some(error) = error.as_deref() {
+            clip_footer_text(error, 22)
+        } else if let Some(status) = status.as_ref() {
+            status.summary()
+        } else {
+            "需要开启防火墙并添加阻止规则".to_owned()
+        };
+        let button_label = match job_action {
+            Some(FirewallAction::Repair) => "正在处理…",
+            Some(FirewallAction::Check) => "正在检查…",
+            None if error.is_some() => "重试并一键启用",
+            None => status
+                .as_ref()
+                .map(firewall::Status::repair_label)
+                .unwrap_or("一键启用防护"),
+        };
+
+        painter.text(
+            Pos2::new(left, top + 15.0),
+            Align2::LEFT_CENTER,
+            "网络防护",
+            theme::regular(8.0),
+            theme::text_faint(),
+        );
+        widgets::draw_shield(painter, Pos2::new(left + 5.0, top + 34.0), color);
+        painter.text(
+            Pos2::new(left + 16.0, top + 34.0),
+            Align2::LEFT_CENTER,
+            "启动前需要防火墙保护",
+            theme::strong(9.4),
+            color,
+        );
+        painter.text(
+            Pos2::new(left, top + 51.0),
+            Align2::LEFT_CENTER,
+            reason,
+            theme::regular(8.2),
+            theme::text_secondary(),
+        );
+
+        let button_rect =
+            Rect::from_min_size(Pos2::new(left + 1.0, top + 65.0), Vec2::new(178.0, 27.0));
+        let response = firewall_button(
+            ui,
+            button_rect,
+            job_action.is_none(),
+            button_label,
+            "启用 Windows 防火墙，并为当前构建添加出站/入站阻止规则",
+        );
+        if response.clicked() {
+            self.start_firewall_repair(ui.ctx());
+        }
+    }
+
     fn footer(&mut self, ui: &mut Ui, rect: Rect) {
         let painter = ui.painter().with_clip_rect(rect);
         painter.line_segment(
@@ -4167,41 +4442,60 @@ impl VicApp {
         let active_ok = self.active.is_some();
         let game_ok = !self.settings.game_dir.trim().is_empty();
         let game_running = self.running_game.is_some();
-        let launch_enabled = integrity_ok && active_ok && game_ok && !game_running;
-
-        text_painter.text(
-            Pos2::new(checklist_left, rect.top() + 20.0),
-            Align2::LEFT_CENTER,
-            "启动条件",
-            theme::regular(8.0),
-            theme::text_faint(),
-        );
+        let firewall_ok = self.firewall_launch_ok();
+        let firewall_gate = self.firewall_needs_attention();
+        let launch_enabled = integrity_ok && active_ok && game_ok && !game_running && firewall_ok;
         let icon_time = ui.ctx().input(|input| input.time) as f32;
-        let integrity_icon = if matches!(self.integrity, IntegrityState::Checking { .. }) {
-            ChecklistIcon::Busy
-        } else if integrity_ok {
-            ChecklistIcon::Ok
+
+        if firewall_gate {
+            self.paint_firewall_gate(ui, checklist_left, rect.top(), icon_time);
         } else {
-            ChecklistIcon::Fail
-        };
-        draw_check_item(
-            ui,
-            Pos2::new(checklist_left, rect.top() + 41.0),
-            "检测游戏完整性",
-            integrity_icon,
-            icon_time,
-        );
-        draw_check_item(
-            ui,
-            Pos2::new(checklist_left, rect.top() + 64.0),
-            "激活一个分支",
-            if active_ok {
+            text_painter.text(
+                Pos2::new(checklist_left, rect.top() + 20.0),
+                Align2::LEFT_CENTER,
+                "启动条件",
+                theme::regular(8.0),
+                theme::text_faint(),
+            );
+            let integrity_icon = if matches!(self.integrity, IntegrityState::Checking { .. }) {
+                ChecklistIcon::Busy
+            } else if integrity_ok {
                 ChecklistIcon::Ok
             } else {
                 ChecklistIcon::Fail
-            },
-            icon_time,
-        );
+            };
+            draw_check_item(
+                ui,
+                Pos2::new(checklist_left, rect.top() + 40.0),
+                "检测游戏完整性",
+                integrity_icon,
+                icon_time,
+            );
+            draw_check_item(
+                ui,
+                Pos2::new(checklist_left, rect.top() + 60.0),
+                "激活一个分支",
+                if active_ok {
+                    ChecklistIcon::Ok
+                } else {
+                    ChecklistIcon::Fail
+                },
+                icon_time,
+            );
+            if self.firewall_target.is_some() {
+                draw_check_item(
+                    ui,
+                    Pos2::new(checklist_left, rect.top() + 80.0),
+                    "防火墙阻止规则",
+                    if firewall_ok {
+                        ChecklistIcon::Ok
+                    } else {
+                        ChecklistIcon::Fail
+                    },
+                    icon_time,
+                );
+            }
+        }
 
         let launch_running = self
             .running_game
@@ -4370,6 +4664,28 @@ impl VicApp {
             }
         };
         branch_storage.apply_environment(&mut env);
+
+        if firewall::supported() && !self.firewall_launch_ok() {
+            let checking = self
+                .firewall_job
+                .as_ref()
+                .is_some_and(|job| job.action == FirewallAction::Check);
+            if checking {
+                self.logs.push(
+                    LogLevel::Warn,
+                    "FIREWALL",
+                    "正在检查防火墙保护，请稍候再启动",
+                );
+            } else {
+                self.logs.push(
+                    LogLevel::Warn,
+                    "FIREWALL",
+                    "启动已阻止：必须先开启 Windows 防火墙，并添加当前构建的入站/出站阻止规则",
+                );
+            }
+            ctx.request_repaint();
+            return;
+        }
 
         let mut command = Command::new(&executable);
         command.args(&args);
@@ -4565,6 +4881,7 @@ impl eframe::App for VicApp {
         self.tick_catalog_refresh(&ctx);
         self.tick_integrity(&ctx);
         self.tick_game(&ctx);
+        self.tick_firewall(&ctx);
 
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, theme::bg());
@@ -4663,6 +4980,10 @@ impl eframe::App for VicApp {
             let packages = self.packages.clone();
             self.apply_catalogue(&packages);
         }
+        if self.settings.show_all_versions != settings_before.show_all_versions {
+            let packages = self.packages.clone();
+            self.apply_catalogue(&packages);
+        }
         if self.settings.background != settings_before.background {
             self.background_texture = load_background(&ctx, &self.settings.background);
         }
@@ -4677,6 +4998,76 @@ impl eframe::App for VicApp {
         self.launch_error_modal(&ctx);
         crate::announcement::show(&ctx, &mut self.announcement_open, &self.announcement_text);
     }
+}
+
+fn firewall_button(
+    ui: &mut Ui,
+    rect: Rect,
+    enabled: bool,
+    label: &str,
+    tooltip: &str,
+) -> egui::Response {
+    let response = ui.interact(
+        rect,
+        Id::new("vic-firewall-repair"),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let hovered = enabled && response.hovered();
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let painter = ui.painter();
+    let (fill, border, color) = if !enabled {
+        (
+            Color32::TRANSPARENT,
+            theme::border_soft(),
+            theme::text_faint(),
+        )
+    } else if hovered {
+        (
+            if pressed {
+                theme::accent_pressed()
+            } else {
+                theme::accent()
+            },
+            theme::accent_hover(),
+            Color32::WHITE,
+        )
+    } else {
+        (
+            theme::accent_dim(),
+            theme::accent_line(),
+            theme::accent_hover(),
+        )
+    };
+    painter.rect_filled(rect, 5.0, fill);
+    painter.rect_stroke(rect, 5.0, Stroke::new(1.0, border), StrokeKind::Inside);
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        theme::strong(9.0),
+        color,
+    );
+    if enabled && hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response.on_hover_text(tooltip)
+}
+
+fn clip_footer_text(text: &str, max_chars: usize) -> String {
+    let flattened = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flattened.chars().count() <= max_chars {
+        return flattened;
+    }
+    let mut clipped: String = flattened
+        .chars()
+        .take(max_chars.saturating_sub(1))
+        .collect();
+    clipped.push('…');
+    clipped
 }
 
 fn quiet_button(ui: &mut Ui, rect: Rect, id: Id, label: &str) -> egui::Response {

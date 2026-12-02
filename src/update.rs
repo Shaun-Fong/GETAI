@@ -27,10 +27,8 @@ pub const CURRENT_VERSION: &str = match option_env!("VIC_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
-const STABLE_LAUNCHER_URL: &str = "https://gh-proxy.org/https://github.com/Shaun-Fong/GETAI/releases/download/launcher-info-stable/launcher.json";
-const DEV_LAUNCHER_URL: &str = "https://gh-proxy.org/https://github.com/Shaun-Fong/GETAI/releases/download/launcher-info-dev/launcher.json";
-const STABLE_PACKAGES_URL: &str = "https://gh-proxy.org/https://github.com/Shaun-Fong/GETAI/releases/download/packages-info-stable/packages.json";
-const DEV_PACKAGES_URL: &str = "https://gh-proxy.org/https://github.com/Shaun-Fong/GETAI/releases/download/packages-info-dev/packages.json";
+const LAUNCHER_URL: &str = "https://gh-proxy.org/https://github.com/Shaun-Fong/GETAI/releases/download/launcher-info-dev/launcher.json";
+const PACKAGES_URL: &str = "https://gh-proxy.org/https://github.com/Shaun-Fong/GETAI/releases/download/packages-info-dev/packages.json";
 const RELEASE_PREFIX: &str = "https://github.com/Shaun-Fong/GETAI/releases/download/";
 const PROXY_PREFIX: &str = "https://gh-proxy.org/";
 const USER_AGENT: &str = concat!("Vic-Updater/", env!("CARGO_PKG_VERSION"));
@@ -40,51 +38,14 @@ pub fn user_agent() -> &'static str {
     USER_AGENT
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Channel {
-    Stable,
-    Dev,
-}
-
-impl Channel {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Stable => "stable",
-            Self::Dev => "dev",
-        }
-    }
-
-    pub fn is_dev(self) -> bool {
-        self == Self::Dev
-    }
-
-    /// `-dev` explicitly selects the development channel. A launcher built
-    /// with a `-dev` version suffix always stays on the development channel,
-    /// even when the flag is omitted.
-    pub fn detect() -> Self {
-        let flag = env::args()
-            .skip(1)
-            .any(|arg| arg == "-dev" || arg == "--dev");
-        if flag || CURRENT_VERSION.contains("-dev") {
-            Self::Dev
-        } else {
-            Self::Stable
-        }
-    }
-
-    fn launcher_url(self) -> &'static str {
-        match self {
-            Self::Stable => STABLE_LAUNCHER_URL,
-            Self::Dev => DEV_LAUNCHER_URL,
-        }
-    }
-
-    fn packages_url(self) -> &'static str {
-        match self {
-            Self::Stable => STABLE_PACKAGES_URL,
-            Self::Dev => DEV_PACKAGES_URL,
-        }
-    }
+/// Version shown in the UI. Builds produced before the single-release
+/// migration may still carry a `-dev.N` suffix internally, but users only
+/// ever see one stable-looking version number.
+pub fn display_version() -> &'static str {
+    CURRENT_VERSION
+        .split_once("-dev.")
+        .map(|(version, _)| version)
+        .unwrap_or(CURRENT_VERSION)
 }
 
 #[derive(Clone, Debug)]
@@ -248,14 +209,11 @@ pub struct CheckResult {
     pub outcome: CheckOutcome,
     pub announcement: Option<String>,
     pub packages: Vec<Package>,
-    pub channel: Channel,
 }
 
 #[derive(Deserialize)]
 struct InfoFile {
     schema: u32,
-    #[serde(default)]
-    channel: String,
     launcher: LauncherInfo,
     #[serde(default)]
     announcement: String,
@@ -266,8 +224,6 @@ struct InfoFile {
 #[derive(Deserialize)]
 struct PackagesFile {
     schema: u32,
-    #[serde(default)]
-    channel: String,
     #[serde(default)]
     packages: Vec<Package>,
 }
@@ -306,25 +262,24 @@ fn fetch_text(url: &str, allow_404: bool) -> Result<Option<String>, String> {
     Ok(Some(body))
 }
 
-pub fn check_latest(channel: Channel) -> Result<CheckResult, String> {
+pub fn check_latest() -> Result<CheckResult, String> {
     let current = Version::parse(CURRENT_VERSION)
         .map_err(|error| format!("当前启动器版本号无效：{error}"))?;
-    let launcher_url = format!("{}?t={}", channel.launcher_url(), now_millis());
+    let launcher_url = format!("{}?t={}", LAUNCHER_URL, now_millis());
     let Some(launcher_body) = fetch_text(&launcher_url, true)? else {
         return Ok(CheckResult {
             outcome: CheckOutcome::NoRelease,
             announcement: None,
             packages: Vec::new(),
-            channel,
         });
     };
-    let mut result = parse_latest(&launcher_body, &current, channel)?;
+    let mut result = parse_latest(&launcher_body, &current)?;
 
-    let packages_url = format!("{}?t={}", channel.packages_url(), now_millis());
+    let packages_url = format!("{}?t={}", PACKAGES_URL, now_millis());
     let Some(packages_body) = fetch_text(&packages_url, false)? else {
         return Err("构建包清单不存在".to_owned());
     };
-    result.packages = parse_packages(&packages_body, channel)?;
+    result.packages = parse_packages(&packages_body)?;
     Ok(result)
 }
 
@@ -335,7 +290,7 @@ fn now_millis() -> u128 {
         .unwrap_or_default()
 }
 
-fn parse_packages(body: &str, channel: Channel) -> Result<Vec<Package>, String> {
+fn parse_packages(body: &str) -> Result<Vec<Package>, String> {
     let info: PackagesFile =
         serde_json::from_str(body).map_err(|error| format!("构建包清单格式错误：{error}"))?;
     if info.schema != INFO_SCHEMA {
@@ -344,20 +299,13 @@ fn parse_packages(body: &str, channel: Channel) -> Result<Vec<Package>, String> 
             info.schema, INFO_SCHEMA
         ));
     }
-    if !info.channel.is_empty() && info.channel != channel.label() {
-        return Err(format!(
-            "构建包频道不匹配：期望 {}，实际 {}",
-            channel.label(),
-            info.channel
-        ));
-    }
     for package in &info.packages {
         validate_package(package)?;
     }
     Ok(info.packages)
 }
 
-fn parse_latest(body: &str, current: &Version, channel: Channel) -> Result<CheckResult, String> {
+fn parse_latest(body: &str, current: &Version) -> Result<CheckResult, String> {
     let info: InfoFile =
         serde_json::from_str(body).map_err(|error| format!("更新信息格式错误：{error}"))?;
 
@@ -365,14 +313,6 @@ fn parse_latest(body: &str, current: &Version, channel: Channel) -> Result<Check
         return Err(format!(
             "更新信息版本不受支持：{}（需要 {}）",
             info.schema, INFO_SCHEMA
-        ));
-    }
-
-    if !info.channel.is_empty() && info.channel != channel.label() {
-        return Err(format!(
-            "更新频道不匹配：期望 {}，实际 {}",
-            channel.label(),
-            info.channel
         ));
     }
 
@@ -388,7 +328,6 @@ fn parse_latest(body: &str, current: &Version, channel: Channel) -> Result<Check
             outcome: CheckOutcome::UpToDate,
             announcement,
             packages: info.packages,
-            channel,
         });
     }
 
@@ -423,7 +362,6 @@ fn parse_latest(body: &str, current: &Version, channel: Channel) -> Result<Check
         }),
         announcement,
         packages: info.packages,
-        channel,
     })
 }
 
@@ -983,7 +921,7 @@ mod tests {
         })
         .to_string();
 
-        let result = parse_latest(&body, &current("1.0.0"), Channel::Stable).unwrap();
+        let result = parse_latest(&body, &current("1.0.0")).unwrap();
         let CheckResult {
             outcome,
             announcement,
@@ -1020,7 +958,7 @@ mod tests {
         })
         .to_string();
 
-        let result = parse_latest(&body, &current("1.0.0"), Channel::Stable).unwrap();
+        let result = parse_latest(&body, &current("1.0.0")).unwrap();
         assert!(matches!(result.outcome, CheckOutcome::UpToDate));
         assert_eq!(result.announcement, None);
     }
@@ -1052,8 +990,7 @@ mod tests {
             if !announcement.is_null() {
                 body["announcement"] = announcement;
             }
-            let result =
-                parse_latest(&body.to_string(), &current("1.0.0"), Channel::Stable).unwrap();
+            let result = parse_latest(&body.to_string(), &current("1.0.0")).unwrap();
             assert_eq!(result.announcement, None);
         }
     }

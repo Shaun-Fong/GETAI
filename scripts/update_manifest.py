@@ -204,6 +204,8 @@ def build_package_entry(
         "license": str(spec.get("license", "GPL-3.0-or-later")),
         "version": package_version(version),
         "channel": channel,
+        # New builds stay hidden in Vic until a reviewer flips this flag.
+        "reviewed": False,
         "built_at": built_at,
         "tags": [str(tag) for tag in spec.get("tags", [])],
         "asset": {

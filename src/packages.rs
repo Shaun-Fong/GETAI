@@ -49,6 +49,10 @@ pub struct Package {
     pub version: String,
     #[serde(default)]
     pub channel: String,
+    /// Whether this build has passed review. Legacy catalogue entries without
+    /// the field are treated as reviewed.
+    #[serde(default = "default_reviewed")]
+    pub reviewed: bool,
     #[serde(default)]
     pub built_at: String,
     /// Small compatibility badges shown under the branch name.
@@ -65,6 +69,10 @@ pub struct Package {
 }
 
 fn default_source_available() -> bool {
+    true
+}
+
+fn default_reviewed() -> bool {
     true
 }
 
