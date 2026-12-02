@@ -2,7 +2,7 @@ name: Scheduled dev check
 
 # GitHub only runs scheduled workflows from the default branch. The release
 # workflow itself lives on dev, so this tiny dispatcher checks every 20 minutes
-# whether the dev release pipeline is already busy, then starts it.
+# whether the dev release pipeline is already busy, then starts it. The dispatch forces a new version every tick.
 on:
   schedule:
     - cron: "*/20 * * * *"
@@ -38,5 +38,5 @@ jobs:
             echo "A dev release check is already running; skipping this tick."
             exit 0
           fi
-          gh workflow run release.yml --ref dev
+          gh workflow run release.yml --ref dev -f force=true
           echo "Dispatched scheduled dev release check."
