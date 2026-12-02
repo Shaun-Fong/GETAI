@@ -516,7 +516,7 @@ impl VicApp {
     }
 
     fn firewall_launch_ok(&self) -> bool {
-        if !firewall::supported() {
+        if !firewall::supported() || self.settings.disable_firewall_check {
             return true;
         }
         let Some(target) = self.active_launch_exe() else {
@@ -530,11 +530,17 @@ impl VicApp {
     }
 
     fn firewall_needs_attention(&self) -> bool {
-        firewall::supported() && self.active_launch_exe().is_some() && !self.firewall_launch_ok()
+        firewall::supported()
+            && !self.settings.disable_firewall_check
+            && self.active_launch_exe().is_some()
+            && !self.firewall_launch_ok()
     }
 
     fn start_firewall_check(&mut self, ctx: &egui::Context) {
-        if !firewall::supported() || self.firewall_job.is_some() {
+        if !firewall::supported()
+            || self.settings.disable_firewall_check
+            || self.firewall_job.is_some()
+        {
             return;
         }
         let Some(target) = self.active_launch_exe() else {
@@ -612,7 +618,7 @@ impl VicApp {
     }
 
     fn tick_firewall(&mut self, ctx: &egui::Context) {
-        if !firewall::supported() {
+        if !firewall::supported() || self.settings.disable_firewall_check {
             return;
         }
 

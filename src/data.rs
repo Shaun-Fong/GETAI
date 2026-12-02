@@ -89,6 +89,8 @@ pub struct Settings {
     pub verbose_logs: bool,
     /// Show unreviewed builds in the version list.
     pub show_all_versions: bool,
+    /// Skip the pre-launch Windows Firewall check and rule installation.
+    pub disable_firewall_check: bool,
     pub game_dir: String,
     pub working_dir: String,
     pub background: String,
@@ -161,6 +163,7 @@ impl Default for Settings {
             minimize_to_tray: false,
             verbose_logs: false,
             show_all_versions: false,
+            disable_firewall_check: false,
             game_dir: String::new(),
             working_dir: default_working_dir(),
             background: String::new(),

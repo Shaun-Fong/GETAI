@@ -69,7 +69,8 @@
       "VICTORY_LEAVE_OUT": "02384a60fda6f2d0,731a39171b568298",
       "VICTORY_PIPELINE_BOOK": "1",
       "VICTORY_STREAMLINE_DIR": "{package}/nvidia-sdk/Streamline/bin/x64",
-      "VICTORY_LAUNCHER_KEYS": "1"
+      "VICTORY_DPI_AWARE": "1",
+      "VICTORY_PANEL": "1"
     },
     "parameters": [
       {
