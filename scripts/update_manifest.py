@@ -70,11 +70,13 @@ def load_previous(path: Path) -> dict[str, Any]:
 def merge_packages(
     previous: list[dict[str, Any]], additions: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Keep every built version, replacing only the same id + version.
+    """Keep one package entry per fork source revision.
 
-    Releases are append-only, so package history must survive indefinitely. A
-    newer build of the same version still wins, but older versions remain
-    available for users who want to roll back.
+    Every dev release stamps all packages with that release's version number.
+    If a fork commit has not changed, rebuilding it would otherwise create a
+    fake new package version. Packages with the same id + source commit are
+    therefore collapsed to the newest build; packages whose source commit
+    changes continue to accumulate as real history.
     """
     merged: dict[tuple[str, str], dict[str, Any]] = {}
 
@@ -87,7 +89,23 @@ def merge_packages(
         version = entry.get("version")
         if not isinstance(version, str) or not version.strip():
             raise ValueError(f"package {package_id} from {source} is missing a version")
-        merged[(package_id.strip(), version.strip())] = entry
+        source_commit = entry.get("source_commit")
+        if not isinstance(source_commit, str) or not source_commit.strip():
+            # Older manifests may lack a source commit. Do not collapse those
+            # entries by accident; retain their version-based identity.
+            identity = (package_id.strip(), f"version:{version.strip()}")
+        else:
+            identity = (package_id.strip(), f"commit:{source_commit.strip()}")
+        rank = (
+            str(entry.get("built_at") or ""),
+            str(entry.get("version") or ""),
+        )
+        current = merged.get(identity)
+        if current is None or rank >= (
+            str(current.get("built_at") or ""),
+            str(current.get("version") or ""),
+        ):
+            merged[identity] = entry
 
     for entry in previous:
         add(entry, "previous manifest")
