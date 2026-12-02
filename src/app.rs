@@ -206,6 +206,7 @@ pub struct VicApp {
     announcement_text: String,
     light_theme: bool,
     background_texture: Option<egui::TextureHandle>,
+    splash_texture: Option<egui::TextureHandle>,
     brand_icon: egui::TextureHandle,
     logs: LogBook,
     cache_input: String,
@@ -265,6 +266,7 @@ impl VicApp {
             announcement_text: String::new(),
             light_theme: false,
             background_texture: None,
+            splash_texture: load_splash(&cc.egui_ctx),
             brand_icon,
             logs,
             cache_input: String::new(),
@@ -1440,18 +1442,6 @@ impl VicApp {
     fn sidebar(&mut self, ui: &mut Ui) {
         let rect = ui.max_rect();
         let painter = ui.painter().with_clip_rect(rect);
-        painter.rect_filled(
-            rect,
-            0.0,
-            theme::tint(
-                theme::bg(),
-                if self.background_texture.is_some() {
-                    182
-                } else {
-                    255
-                },
-            ),
-        );
 
         self.paint_brand(ui, rect);
 
@@ -1728,18 +1718,6 @@ impl VicApp {
 
     fn detail(&mut self, ui: &mut Ui, rect: Rect) {
         let painter = ui.painter().with_clip_rect(rect);
-        painter.rect_filled(
-            rect,
-            0.0,
-            theme::tint(
-                theme::bg(),
-                if self.background_texture.is_some() {
-                    182
-                } else {
-                    255
-                },
-            ),
-        );
 
         if self.branches.is_empty() {
             painter.text(
@@ -2002,7 +1980,6 @@ impl VicApp {
             Pos2::new(rect.left(), rect.top() + 40.0),
             Pos2::new(rect.right(), rect.top() + 72.0),
         );
-        painter.rect_filled(header, 0.0, theme::bg());
         painter.line_segment(
             [
                 Pos2::new(header.left(), header.bottom() - 0.5),
@@ -2306,7 +2283,6 @@ impl VicApp {
             }
             let painter = ui.painter().with_clip_rect(rect);
             let card = Rect::from_center_size(rect.center(), Vec2::new(360.0, 104.0));
-            painter.rect_filled(card, 8.0, theme::surface());
             painter.rect_stroke(
                 card,
                 8.0,
@@ -2890,7 +2866,6 @@ impl VicApp {
         } else {
             theme::close_hover()
         };
-        painter.rect_filled(summary_rect, 7.0, theme::surface());
         painter.rect_stroke(
             summary_rect,
             7.0,
@@ -3340,7 +3315,6 @@ impl VicApp {
             Pos2::new(rect.left(), rect.top() + 158.0),
             Vec2::new(rect.width(), 84.0),
         );
-        painter.rect_filled(stats_card, 6.0, theme::surface());
         painter.rect_stroke(
             stats_card,
             6.0,
@@ -3560,7 +3534,6 @@ impl VicApp {
             Pos2::new(rect.left(), rect.top() + 96.0),
             Vec2::new(rect.width(), 156.0),
         );
-        painter.rect_filled(card, 6.0, theme::surface());
         painter.rect_stroke(
             card,
             6.0,
@@ -3784,7 +3757,6 @@ impl VicApp {
             Pos2::new(rect.left(), rect.top() + 40.0),
             Pos2::new(rect.right(), rect.top() + 72.0),
         );
-        painter.rect_filled(header, 0.0, theme::bg());
         painter.line_segment(
             [
                 Pos2::new(header.left(), header.bottom() - 0.5),
@@ -4072,18 +4044,6 @@ impl VicApp {
 
     fn footer(&mut self, ui: &mut Ui, rect: Rect) {
         let painter = ui.painter().with_clip_rect(rect);
-        painter.rect_filled(
-            rect,
-            0.0,
-            theme::tint(
-                theme::bg_footer(),
-                if self.background_texture.is_some() {
-                    196
-                } else {
-                    255
-                },
-            ),
-        );
         painter.line_segment(
             [
                 Pos2::new(rect.left(), rect.top() + 0.5),
@@ -4496,6 +4456,38 @@ fn load_background(ctx: &egui::Context, path: &str) -> Option<egui::TextureHandl
     ))
 }
 
+fn load_splash(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let bytes = include_bytes!("../xbs_splash.png");
+    let mut image = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let max_side = ctx.input(|input| input.max_texture_side).max(1);
+    fit_background(&mut image, max_side);
+    let size = [image.width() as usize, image.height() as usize];
+    let color_image = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+    Some(ctx.load_texture(
+        "vic-splash-background",
+        color_image,
+        egui::TextureOptions::LINEAR,
+    ))
+}
+
+fn fit_rect(container: Rect, content: Vec2) -> Rect {
+    if content.x <= 0.0 || content.y <= 0.0 {
+        return container;
+    }
+    let scale = (container.width() / content.x).min(container.height() / content.y);
+    let size = content * scale;
+    Rect::from_center_size(container.center(), size)
+}
+
+fn cover_rect(container: Rect, content: Vec2) -> Rect {
+    if content.x <= 0.0 || content.y <= 0.0 {
+        return container;
+    }
+    let scale = (container.width() / content.x).max(container.height() / content.y);
+    let size = content * scale;
+    Rect::from_center_size(container.center(), size)
+}
+
 fn fit_background(image: &mut image::RgbaImage, max_side: usize) {
     let width = image.width();
     let height = image.height();
@@ -4576,15 +4568,29 @@ impl eframe::App for VicApp {
 
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, theme::bg());
+        if let Some(splash) = &self.splash_texture {
+            let splash_rect = fit_rect(full, splash.size_vec2());
+            ui.painter().image(
+                splash.id(),
+                splash_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
         if let Some(background) = &self.background_texture {
-            let opacity = self.settings.background_opacity.clamp(0.0, 1.0);
-            let tint = Color32::from_white_alpha((opacity * 255.0).round() as u8);
+            let background_rect = cover_rect(full, background.size_vec2());
             ui.painter().image(
                 background.id(),
-                full,
+                background_rect,
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                tint,
+                Color32::WHITE,
             );
+        }
+        let mask = self.settings.background_mask.clamp(0.0, 1.0);
+        if mask < 1.0 {
+            let alpha = ((1.0 - mask) * 255.0).round() as u8;
+            ui.painter()
+                .rect_filled(full, 0.0, theme::tint(theme::bg(), alpha));
         }
 
         let footer_rect = Rect::from_min_max(

@@ -582,7 +582,7 @@ fn draw_appearance(
         painter,
         background_row,
         "自定义背景",
-        "加载一张图片作为启动器背景，留空使用纯色",
+        "留空使用内置 xbs_splash.png 背景",
         &mut settings.background,
     );
 
@@ -590,14 +590,14 @@ fn draw_appearance(
     painter.text(
         Pos2::new(left, opacity_top + 18.0),
         Align2::LEFT_CENTER,
-        "背景不透明度",
+        "单色遮罩透明度",
         theme::strong(10.5),
         theme::text_soft(),
     );
     painter.text(
         Pos2::new(left, opacity_top + 40.0),
         Align2::LEFT_CENTER,
-        "控制背景图片显示的强度，0% 只显示纯色背景",
+        "数值越高背景图越清晰，100% 完全移除单色遮罩",
         theme::regular(8.5),
         theme::text_faint(),
     );
@@ -605,7 +605,7 @@ fn draw_appearance(
         Pos2::new(left, opacity_top + 62.0),
         Pos2::new(right, opacity_top + 98.0),
     );
-    opacity_slider(ui, painter, slider_rect, &mut settings.background_opacity);
+    opacity_slider(ui, painter, slider_rect, &mut settings.background_mask);
 
     let note_y = content_rect.top() + 250.0;
     painter.circle_filled(Pos2::new(left + 2.5, note_y), 2.0, theme::text_faint());

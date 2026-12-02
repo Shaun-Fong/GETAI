@@ -90,7 +90,9 @@ pub struct Settings {
     pub game_dir: String,
     pub working_dir: String,
     pub background: String,
-    pub background_opacity: f32,
+    /// Transparency of the single-color mask drawn over the background art.
+    /// 0.0 is a solid color, 1.0 leaves the art fully visible.
+    pub background_mask: f32,
     pub font_scale: f32,
     /// Per-branch cache overrides, keyed by package id. Empty/missing means
     /// the default `packages/<owner_repo>/cache` directory.
@@ -159,7 +161,7 @@ impl Default for Settings {
             game_dir: String::new(),
             working_dir: default_working_dir(),
             background: String::new(),
-            background_opacity: 1.0,
+            background_mask: 0.3,
             font_scale: 1.2,
             cache_paths: BTreeMap::new(),
         }
