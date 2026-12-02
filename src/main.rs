@@ -7,6 +7,7 @@ mod gamecheck;
 mod icon;
 mod logs;
 mod packages;
+mod saves;
 mod settings;
 mod storage;
 mod theme;

@@ -18,6 +18,7 @@ pub enum WindowControl {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionVariant {
     Download,
+    Upload,
     Cancel,
     Activate,
     Remove,
@@ -123,7 +124,7 @@ pub fn table_action(
         )
     } else {
         match variant {
-            ActionVariant::Download => (
+            ActionVariant::Download | ActionVariant::Upload => (
                 if pressed {
                     theme::surface_selected()
                 } else if hovered {
@@ -214,6 +215,7 @@ pub fn table_action(
     let icon_center = Pos2::new(start_x + icon_w * 0.5, rect.center().y);
     match variant {
         ActionVariant::Download => draw_download(painter, icon_center, text_color),
+        ActionVariant::Upload => draw_upload(painter, icon_center, text_color),
         ActionVariant::Cancel => {
             let d = 2.9;
             let stroke = Stroke::new(1.25, text_color);
@@ -713,6 +715,38 @@ fn draw_download(painter: &Painter, center: Pos2, color: Color32) {
         [
             Pos2::new(center.x + 3.0, center.y),
             Pos2::new(center.x, center.y + 3.0),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(center.x - 4.0, center.y + 4.5),
+            Pos2::new(center.x + 4.0, center.y + 4.5),
+        ],
+        stroke,
+    );
+}
+
+fn draw_upload(painter: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.25, color);
+    painter.line_segment(
+        [
+            Pos2::new(center.x, center.y + 4.5),
+            Pos2::new(center.x, center.y - 2.5),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(center.x - 3.0, center.y),
+            Pos2::new(center.x, center.y - 3.0),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(center.x + 3.0, center.y),
+            Pos2::new(center.x, center.y - 3.0),
         ],
         stroke,
     );

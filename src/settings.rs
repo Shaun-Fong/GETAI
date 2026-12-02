@@ -22,6 +22,7 @@ const NAV_ITEM_H: f32 = 42.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     General,
+    Appearance,
     Game,
     About,
 }
@@ -30,6 +31,7 @@ impl Page {
     fn label(self) -> &'static str {
         match self {
             Self::General => "基本设置",
+            Self::Appearance => "外观",
             Self::Game => "游戏设置",
             Self::About => "关于",
         }
@@ -213,6 +215,7 @@ fn draw(
 
     match *page {
         Page::General => draw_general(ui, &painter, content_rect, settings),
+        Page::Appearance => draw_appearance(ui, &painter, content_rect, settings),
         Page::Game => draw_game(ui, &painter, content_rect, settings, branches),
         Page::About => draw_about(&painter, content_rect, app_version),
     }
@@ -231,7 +234,7 @@ fn draw(
 }
 
 fn draw_navigation(ui: &mut Ui, painter: &egui::Painter, nav_rect: Rect, page: &mut Page) {
-    let items = [Page::General, Page::Game, Page::About];
+    let items = [Page::General, Page::Appearance, Page::Game, Page::About];
     let left = nav_rect.left() + 16.0;
     let width = nav_rect.width() - 32.0;
     let mut top = nav_rect.top() + 22.0;
@@ -321,6 +324,25 @@ fn draw_nav_icon(painter: &egui::Painter, center: Pos2, page: Page, color: Color
                 let knob_x = center.x + [-3.0_f32, 2.0, -1.0][i];
                 painter.circle_filled(Pos2::new(knob_x, y), 1.5, color);
             }
+        }
+        Page::Appearance => {
+            let rect = Rect::from_center_size(center, Vec2::new(13.0, 11.0));
+            painter.rect_stroke(rect, 2.0, Stroke::new(1.0, color), StrokeKind::Inside);
+            painter.circle_filled(Pos2::new(center.x - 3.0, center.y - 2.5), 1.2, color);
+            painter.line_segment(
+                [
+                    Pos2::new(rect.left() + 2.0, rect.bottom() - 2.0),
+                    Pos2::new(center.x - 0.5, center.y - 0.5),
+                ],
+                Stroke::new(1.0, color),
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(center.x - 0.5, center.y - 0.5),
+                    Pos2::new(rect.right() - 2.0, rect.bottom() - 2.0),
+                ],
+                Stroke::new(1.0, color),
+            );
         }
         Page::Game => {
             let rect = Rect::from_center_size(center, Vec2::new(12.0, 9.0));
@@ -514,9 +536,46 @@ fn draw_general(ui: &mut Ui, painter: &egui::Painter, content_rect: Rect, settin
         54.0,
     );
 
+    let note_y = workdir_row.bottom() + 22.0;
+    painter.circle_filled(Pos2::new(left + 2.5, note_y), 2.0, theme::text_faint());
+    painter.text(
+        Pos2::new(left + 11.0, note_y),
+        Align2::LEFT_CENTER,
+        "启动参数在对应分支的“参数设置”分页中管理。",
+        theme::regular(8.5),
+        theme::text_faint(),
+    );
+}
+
+fn draw_appearance(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    content_rect: Rect,
+    settings: &mut Settings,
+) {
+    let left = content_rect.left();
+    let right = content_rect.right();
+    let section_y = content_rect.top() + 25.0;
+    spaced_text(
+        painter,
+        Pos2::new(left, section_y),
+        Align2::LEFT_CENTER,
+        "外观",
+        theme::strong(8.5),
+        theme::text_muted(),
+        1.1,
+    );
+    painter.text(
+        Pos2::new(right, section_y),
+        Align2::RIGHT_CENTER,
+        "调整立即生效",
+        theme::regular(8.5),
+        theme::text_faint(),
+    );
+
     let background_row = Rect::from_min_max(
-        Pos2::new(left, workdir_row.bottom() + 4.0),
-        Pos2::new(right, workdir_row.bottom() + 62.0),
+        Pos2::new(left, content_rect.top() + 44.0),
+        Pos2::new(right, content_rect.top() + 104.0),
     );
     background_setting_row(
         ui,
@@ -527,15 +586,81 @@ fn draw_general(ui: &mut Ui, painter: &egui::Painter, content_rect: Rect, settin
         &mut settings.background,
     );
 
-    let note_y = background_row.bottom() + 22.0;
+    let opacity_top = content_rect.top() + 128.0;
+    painter.text(
+        Pos2::new(left, opacity_top + 18.0),
+        Align2::LEFT_CENTER,
+        "背景不透明度",
+        theme::strong(10.5),
+        theme::text_soft(),
+    );
+    painter.text(
+        Pos2::new(left, opacity_top + 40.0),
+        Align2::LEFT_CENTER,
+        "控制背景图片显示的强度，0% 只显示纯色背景",
+        theme::regular(8.5),
+        theme::text_faint(),
+    );
+    let slider_rect = Rect::from_min_max(
+        Pos2::new(left, opacity_top + 62.0),
+        Pos2::new(right, opacity_top + 98.0),
+    );
+    opacity_slider(ui, painter, slider_rect, &mut settings.background_opacity);
+
+    let note_y = content_rect.top() + 250.0;
     painter.circle_filled(Pos2::new(left + 2.5, note_y), 2.0, theme::text_faint());
     painter.text(
         Pos2::new(left + 11.0, note_y),
         Align2::LEFT_CENTER,
-        "启动参数在对应分支的“参数设置”分页中管理。",
+        "背景图片只保存在本机，不会上传或随包分发。",
         theme::regular(8.5),
         theme::text_faint(),
     );
+}
+
+fn opacity_slider(ui: &mut Ui, painter: &egui::Painter, rect: Rect, value: &mut f32) {
+    let value_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - 52.0, rect.center().y - 14.0),
+        Vec2::new(52.0, 28.0),
+    );
+    let track = Rect::from_min_max(
+        Pos2::new(rect.left(), rect.center().y - 2.0),
+        Pos2::new(value_rect.left() - 16.0, rect.center().y + 2.0),
+    );
+    let response = ui.interact(
+        Rect::from_min_max(
+            Pos2::new(track.left(), track.center().y - 12.0),
+            Pos2::new(track.right(), track.center().y + 12.0),
+        ),
+        Id::new("vic-background-opacity"),
+        Sense::click_and_drag(),
+    );
+    if response.clicked() || response.dragged() {
+        if let Some(pointer) = response.interact_pointer_pos() {
+            *value = ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0);
+        }
+    }
+    let value = value.clamp(0.0, 1.0);
+    let knob_x = track.left() + track.width() * value;
+    painter.rect_filled(track, 2.0, theme::control());
+    painter.rect_filled(
+        Rect::from_min_max(track.min, Pos2::new(knob_x, track.max.y)),
+        2.0,
+        theme::accent(),
+    );
+    painter.circle_filled(Pos2::new(knob_x, track.center().y), 6.5, theme::bg());
+    painter.circle_filled(Pos2::new(knob_x, track.center().y), 5.0, theme::accent());
+    painter.rect_filled(value_rect, 6.0, theme::surface());
+    painter.text(
+        value_rect.center(),
+        Align2::CENTER_CENTER,
+        format!("{:.0}%", value * 100.0),
+        theme::strong(11.0),
+        theme::text(),
+    );
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
 }
 
 fn draw_game(
