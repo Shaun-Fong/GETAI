@@ -54,8 +54,18 @@ pub struct Package {
     /// Small compatibility badges shown under the branch name.
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default = "default_source_available")]
+    pub source_available: bool,
+    #[serde(default)]
+    pub note: String,
     pub asset: PackageAsset,
     pub launch: LaunchManifest,
+}
+
+fn default_source_available() -> bool {
+    true
 }
 
 fn default_platform() -> String {

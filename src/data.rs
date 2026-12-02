@@ -63,6 +63,8 @@ pub struct Branch {
     pub launch: LaunchSpec,
     pub accent: Color32,
     pub tags: Vec<String>,
+    pub archived: bool,
+    pub source_available: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,14 +244,21 @@ pub fn branches_from_packages(packages: &[Package], working_dir: &Path) -> Vec<B
 
         let latest = &group[0];
         let (latest_date, latest_time) = split_timestamp(&latest.built_at);
-        let tags = if latest.tags.is_empty() {
+        let mut tags = if latest.tags.is_empty() {
             default_tags(&id)
         } else {
             latest.tags.clone()
         };
+        if latest.archived {
+            tags.push("已归档".to_owned());
+        } else if !latest.source_available {
+            tags.push("源不可用".to_owned());
+        }
         let accent = accent_for(&id);
         let owner = latest.owner.clone();
         let name = latest.name.clone();
+        let archived = latest.archived;
+        let source_available = latest.source_available;
 
         let mut builds = Vec::new();
         let mut latest_launch = None;
@@ -300,6 +309,8 @@ pub fn branches_from_packages(packages: &[Package], working_dir: &Path) -> Vec<B
             launch: latest_launch.expect("group is non-empty"),
             accent,
             tags,
+            archived,
+            source_available,
         });
     }
     branches

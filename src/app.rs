@@ -3773,6 +3773,8 @@ fn tag_color(tag: &str) -> Color32 {
         "Linux" => Color32::from_rgb(167, 139, 250),
         "N卡" => Color32::from_rgb(118, 185, 0),
         "A卡" => Color32::from_rgb(242, 85, 95),
+        "已归档" => Color32::from_rgb(180, 160, 90),
+        "源不可用" => Color32::from_rgb(230, 140, 80),
         _ => Color32::from_rgb(148, 163, 184),
     }
 }
