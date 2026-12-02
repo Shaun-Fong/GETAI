@@ -70,9 +70,13 @@ def load_previous(path: Path) -> dict[str, Any]:
 def merge_packages(
     previous: list[dict[str, Any]], additions: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Keep old catalogue entries, replacing an entry with the same id."""
-    merged: dict[str, dict[str, Any]] = {}
-    order: list[str] = []
+    """Keep every built version, replacing only the same id + version.
+
+    Releases are append-only, so package history must survive indefinitely. A
+    newer build of the same version still wins, but older versions remain
+    available for users who want to roll back.
+    """
+    merged: dict[tuple[str, str], dict[str, Any]] = {}
 
     def add(entry: dict[str, Any], source: str) -> None:
         if not isinstance(entry, dict):
@@ -80,17 +84,25 @@ def merge_packages(
         package_id = entry.get("id")
         if not isinstance(package_id, str) or not package_id.strip():
             raise ValueError(f"package entry from {source} is missing a valid id")
-        if package_id not in merged:
-            order.append(package_id)
-        merged[package_id] = entry
+        version = entry.get("version")
+        if not isinstance(version, str) or not version.strip():
+            raise ValueError(f"package {package_id} from {source} is missing a version")
+        merged[(package_id.strip(), version.strip())] = entry
 
     for entry in previous:
         add(entry, "previous manifest")
     for entry in additions:
         add(entry, "current release")
 
-    return [merged[package_id] for package_id in order]
-
+    return sorted(
+        merged.values(),
+        key=lambda entry: (
+            str(entry.get("built_at") or ""),
+            str(entry.get("id") or ""),
+            str(entry.get("version") or ""),
+        ),
+        reverse=True,
+    )
 
 def ensure_launch_template(spec: dict[str, Any], asset_path: Path) -> None:
     """Put the version's launch template inside its own package archive."""

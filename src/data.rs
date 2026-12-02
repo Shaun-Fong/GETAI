@@ -207,10 +207,51 @@ fn split_timestamp(value: &str) -> (String, String) {
 }
 
 pub fn branches_from_packages(packages: &[Package], working_dir: &Path) -> Vec<Branch> {
-    packages
+    let mut order: Vec<String> = Vec::new();
+    let mut grouped: BTreeMap<String, Vec<Package>> = BTreeMap::new();
+    for package in packages
         .iter()
         .filter(|package| package.is_windows_package())
-        .map(|package| {
+    {
+        let mut package = package.clone();
+        if package.installed(working_dir) {
+            if let Some(template) = package.load_launch_template(working_dir) {
+                package.launch = template;
+            }
+        }
+        if !grouped.contains_key(&package.id) {
+            order.push(package.id.clone());
+        }
+        grouped.entry(package.id.clone()).or_default().push(package);
+    }
+
+    let mut branches = Vec::new();
+    for id in order {
+        let Some(mut group) = grouped.remove(&id) else {
+            continue;
+        };
+        group.sort_by(|a, b| {
+            b.built_at
+                .cmp(&a.built_at)
+                .then_with(|| b.version.cmp(&a.version))
+        });
+        let mut seen_versions = std::collections::HashSet::new();
+        group.retain(|package| seen_versions.insert(package.version.clone()));
+
+        let latest = &group[0];
+        let (latest_date, latest_time) = split_timestamp(&latest.built_at);
+        let tags = if latest.tags.is_empty() {
+            default_tags(&id)
+        } else {
+            latest.tags.clone()
+        };
+        let accent = accent_for(&id);
+        let owner = latest.owner.clone();
+        let name = latest.name.clone();
+
+        let mut builds = Vec::new();
+        let mut latest_launch = None;
+        for package in group {
             let (date, time) = split_timestamp(&package.built_at);
             let commit = package.source_commit.chars().take(7).collect::<String>();
             let size = package
@@ -219,7 +260,7 @@ pub fn branches_from_packages(packages: &[Package], working_dir: &Path) -> Vec<B
                 .map(human_size)
                 .unwrap_or_else(|| "—".to_owned());
             let downloaded = package.installed(working_dir);
-            let mut package = package.clone();
+            let mut package = package;
             if downloaded {
                 if let Some(template) = package.load_launch_template(working_dir) {
                     package.launch = template;
@@ -232,38 +273,34 @@ pub fn branches_from_packages(packages: &[Package], working_dir: &Path) -> Vec<B
                     launch.manifest.sanitize_values(&mut launch.values);
                 }
             }
-            let accent = accent_for(&package.id);
-            let tags = if package.tags.is_empty() {
-                default_tags(&package.id)
-            } else {
-                package.tags.clone()
-            };
-            let owner = package.owner.clone();
-            let name = package.name.clone();
-            let version = format!("v{}", package.version);
-            let build = Build {
-                date: date.clone(),
-                time: time.clone(),
-                version,
+            if latest_launch.is_none() {
+                latest_launch = Some(launch.clone());
+            }
+            builds.push(Build {
+                date,
+                time,
+                version: format!("v{}", package.version),
                 commit,
                 size,
                 downloaded,
                 package,
-                values: launch.values.clone(),
+                values: launch.values,
                 local_exe: None,
-            };
-            Branch {
-                owner,
-                name,
-                updated: date,
-                updated_time: time,
-                builds: vec![build],
-                launch,
-                accent,
-                tags,
-            }
-        })
-        .collect()
+            });
+        }
+
+        branches.push(Branch {
+            owner,
+            name,
+            updated: latest_date,
+            updated_time: latest_time,
+            builds,
+            launch: latest_launch.expect("group is non-empty"),
+            accent,
+            tags,
+        });
+    }
+    branches
 }
 
 fn default_tags(id: &str) -> Vec<String> {
