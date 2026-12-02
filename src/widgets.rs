@@ -655,6 +655,32 @@ pub fn draw_fail_spark(painter: &Painter, center: Pos2, color: Color32, time: f3
     }
 }
 
+/// Shield outline used by the pre-launch firewall warning.
+pub fn draw_shield(painter: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.25, color);
+    let points = vec![
+        Pos2::new(center.x, center.y - 7.0),
+        Pos2::new(center.x + 5.8, center.y - 4.2),
+        Pos2::new(center.x + 5.8, center.y + 1.8),
+        Pos2::new(center.x, center.y + 7.0),
+        Pos2::new(center.x - 5.8, center.y + 1.8),
+        Pos2::new(center.x - 5.8, center.y - 4.2),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        points,
+        Color32::TRANSPARENT,
+        stroke,
+    ));
+    painter.line_segment(
+        [
+            Pos2::new(center.x, center.y - 2.7),
+            Pos2::new(center.x, center.y + 1.2),
+        ],
+        Stroke::new(1.2, color),
+    );
+    painter.circle_filled(Pos2::new(center.x, center.y + 3.9), 0.9, color);
+}
+
 pub fn draw_play(painter: &Painter, center: Pos2, height: f32, color: Color32) {
     let half = height * 0.5;
     let width = height * 0.82;

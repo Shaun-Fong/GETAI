@@ -87,6 +87,8 @@ pub struct Settings {
     pub auto_activate: bool,
     pub minimize_to_tray: bool,
     pub verbose_logs: bool,
+    /// Show unreviewed builds in the version list.
+    pub show_all_versions: bool,
     pub game_dir: String,
     pub working_dir: String,
     pub background: String,
@@ -158,10 +160,11 @@ impl Default for Settings {
             auto_activate: true,
             minimize_to_tray: false,
             verbose_logs: false,
+            show_all_versions: false,
             game_dir: String::new(),
             working_dir: default_working_dir(),
             background: String::new(),
-            background_mask: 0.3,
+            background_mask: 0.05,
             font_scale: 1.2,
             cache_paths: BTreeMap::new(),
         }

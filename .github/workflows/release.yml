@@ -270,33 +270,36 @@ jobs:
             artifact: vic-windows-x86_64.exe
             target: ""
             binary: target/release/vic.exe
-          - os: ubuntu-latest
-            artifact: vic-linux-x86_64
-            target: ""
-            binary: target/release/vic
+          # Linux and macOS builds are temporarily disabled. Re-enable these
+          # matrix entries (and the matching publish assets) when needed.
+          # - os: ubuntu-latest
+          #   artifact: vic-linux-x86_64
+          #   target: ""
+          #   binary: target/release/vic
           # macOS arm64 runners are not available to this account (they remain
           # queued until GitHub cancels them). Cross-compile the arm64 binary
           # from the working Intel macOS runner instead.
-          - os: macos-15-intel
-            artifact: vic-macos-aarch64
-            target: aarch64-apple-darwin
-            binary: target/aarch64-apple-darwin/release/vic
-          - os: macos-15-intel
-            artifact: vic-macos-x86_64
-            target: ""
-            binary: target/release/vic
+          # - os: macos-15-intel
+          #   artifact: vic-macos-aarch64
+          #   target: aarch64-apple-darwin
+          #   binary: target/aarch64-apple-darwin/release/vic
+          # - os: macos-15-intel
+          #   artifact: vic-macos-x86_64
+          #   target: ""
+          #   binary: target/release/vic
     steps:
       - name: Check out approved/base source
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.vic_commit }}
 
-      - name: Install Linux GUI build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libx11-dev libxcb1-dev libgl1-mesa-dev libudev-dev pkg-config
+      # Linux GUI build dependencies are disabled together with the Linux job.
+      # - name: Install Linux GUI build dependencies
+      #   if: runner.os == 'Linux'
+      #   run: |
+      #     sudo apt-get update
+      #     sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+      #       libx11-dev libxcb1-dev libgl1-mesa-dev libudev-dev pkg-config
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -769,9 +772,6 @@ jobs:
             --package-source "darner=$DARNER_SHA" \
             --vic-commit "$VIC_COMMIT" \
             --asset windows-x86_64=dist/vic-windows-x86_64.exe \
-            --asset linux-x86_64=dist/vic-linux-x86_64 \
-            --asset macos-aarch64=dist/vic-macos-aarch64 \
-            --asset macos-x86_64=dist/vic-macos-x86_64 \
             --package-source "foxhound=${{ needs.prepare.outputs.fox_sha }}" \
             --package-source "revictory=${{ needs.prepare.outputs.rev_sha }}" \
             --package-source "victory-amd=${{ needs.prepare.outputs.vamd_sha }}" \
@@ -785,7 +785,6 @@ jobs:
             "${ANNOUNCEMENT_ARGS[@]}" \
             "${PREVIOUS_ARGS[@]}" \
             --output dist/info.json
-          chmod +x dist/vic-linux-x86_64 dist/vic-macos-aarch64 dist/vic-macos-x86_64
           python -m json.tool dist/info.json > /dev/null
           ls -lh dist
 
@@ -880,9 +879,6 @@ jobs:
             --source-commit "$SOURCE_COMMIT" \
             --vic-commit "$VIC_COMMIT" \
             --asset windows-x86_64=dist/vic-windows-x86_64.exe \
-            --asset linux-x86_64=dist/vic-linux-x86_64 \
-            --asset macos-aarch64=dist/vic-macos-aarch64 \
-            --asset macos-x86_64=dist/vic-macos-x86_64 \
             --package release/victory-foxhound.json=dist/vic-foxhound-runtime.zip \
             --package release/victory-revictory.json=dist/vic-revictory-runtime.zip \
             --package release/victory-victory-amd.json=dist/vic-victory-amd-runtime.zip \
@@ -890,7 +886,6 @@ jobs:
             "${ANNOUNCEMENT_ARGS[@]}" \
             "${PREVIOUS_ARGS[@]}" \
             --output dist/info.json
-          chmod +x dist/vic-linux-x86_64 dist/vic-macos-aarch64 dist/vic-macos-x86_64
           python -m json.tool dist/info.json > /dev/null
           ls -lh dist
 

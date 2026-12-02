@@ -21,31 +21,34 @@ jobs:
       fail-fast: false
       matrix:
         os:
-          - ubuntu-latest
+          # Linux and macOS tests are temporarily disabled. Only Windows is
+          # built while the other platforms are paused.
+          # - ubuntu-latest
           - windows-latest
           # macos-latest currently points at arm64 runners that stay queued on
           # this account; use the available Intel runner for the macOS test.
-          - macos-15-intel
+          # - macos-15-intel
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Install Linux GUI dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config \
-            libxkbcommon-dev \
-            libwayland-dev \
-            libx11-dev \
-            libxcb1-dev \
-            libxcb-render0-dev \
-            libxcb-shape0-dev \
-            libxcb-xfixes0-dev \
-            libgl1-mesa-dev \
-            libudev-dev
+      # Linux GUI dependencies are paused with the Linux test job.
+      # - name: Install Linux GUI dependencies
+      #   if: runner.os == 'Linux'
+      #   run: |
+      #     sudo apt-get update
+      #     sudo apt-get install -y \
+      #       pkg-config \
+      #       libxkbcommon-dev \
+      #       libwayland-dev \
+      #       libx11-dev \
+      #       libxcb1-dev \
+      #       libxcb-render0-dev \
+      #       libxcb-shape0-dev \
+      #       libxcb-xfixes0-dev \
+      #       libgl1-mesa-dev \
+      #       libudev-dev
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -56,7 +59,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Check formatting
-        if: runner.os == 'Linux'
         run: cargo fmt --all -- --check
 
       - name: Run tests

@@ -15,6 +15,7 @@ use crate::packages::Package;
 
 #[derive(Clone, Debug)]
 pub struct BranchStorage {
+    pub branch_id: String,
     pub branch_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub data_dir: PathBuf,
@@ -29,6 +30,7 @@ impl BranchStorage {
             .to_path_buf();
         let cache_dir = resolve_cache_path(&branch_dir, working_dir, cache_override);
         Self {
+            branch_id: package.id.clone(),
             branch_dir,
             cache_dir,
             data_dir: data_dir(working_dir),
@@ -42,28 +44,42 @@ impl BranchStorage {
             .map_err(|error| format!("无法创建存档目录 {}：{error}", self.data_dir.display()))
     }
 
-    /// Every branch gets the generic variables. Darner is the first fork wired
-    /// to the shared data directory and gets its own variable names as well.
     pub fn apply_environment(&self, env: &mut BTreeMap<String, String>) {
-        let cache = self.cache_dir.to_string_lossy().into_owned();
-        let data = self.data_dir.to_string_lossy().into_owned();
-        env.insert("VIC_CACHE_DIR".to_owned(), cache.clone());
-        env.insert("VIC_DATA_DIR".to_owned(), data.clone());
-        if self.is_darner() {
-            env.insert("DARNER_CACHE_DIR".to_owned(), cache);
-            env.insert("DARNER_DATA_DIR".to_owned(), data);
-        }
+        apply_branch_environment(
+            &self.branch_id,
+            &self.cache_dir.to_string_lossy(),
+            &self.data_dir.to_string_lossy(),
+            env,
+        );
     }
+}
 
-    fn is_darner(&self) -> bool {
-        self.branch_dir
-            .file_name()
-            .map(|name| {
-                name.to_string_lossy()
-                    .eq_ignore_ascii_case("TrustNo1-Coder_Darner")
-            })
-            .unwrap_or(false)
-    }
+/// Inject the cache/data variables understood by each upstream runtime.
+///
+/// `VIC_*` is always present for diagnostics and future forks. The upstream
+/// names below are taken from each project's config loader:
+/// - Darner: DARNER_CACHE_DIR / DARNER_DATA_DIR
+/// - Mandy: LEONIDA_CACHE_DIR / LEONIDA_DATA_DIR
+/// - victory-amd (JAXE): JAXE_CACHE_DIR / JAXE_DATA_DIR
+/// - ReVIctory / Foxhound / VIctory-NVIDIA: VICTORY_CACHE_DIR / VICTORY_DATA_DIR
+fn apply_branch_environment(
+    branch_id: &str,
+    cache: &str,
+    data: &str,
+    env: &mut BTreeMap<String, String>,
+) {
+    env.insert("VIC_CACHE_DIR".to_owned(), cache.to_owned());
+    env.insert("VIC_DATA_DIR".to_owned(), data.to_owned());
+
+    let (cache_key, data_key) = match branch_id {
+        "darner" => ("DARNER_CACHE_DIR", "DARNER_DATA_DIR"),
+        "mandy" => ("LEONIDA_CACHE_DIR", "LEONIDA_DATA_DIR"),
+        "victory-amd" => ("JAXE_CACHE_DIR", "JAXE_DATA_DIR"),
+        "revictory" | "foxhound" | "nvidia" => ("VICTORY_CACHE_DIR", "VICTORY_DATA_DIR"),
+        _ => return,
+    };
+    env.insert(cache_key.to_owned(), cache.to_owned());
+    env.insert(data_key.to_owned(), data.to_owned());
 }
 
 pub fn default_cache_dir(package: &Package, working_dir: &Path) -> PathBuf {
@@ -311,6 +327,33 @@ mod tests {
         assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
 
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn every_upstream_gets_its_cache_and_data_variables() {
+        let cases = [
+            ("darner", "DARNER_CACHE_DIR", "DARNER_DATA_DIR"),
+            ("mandy", "LEONIDA_CACHE_DIR", "LEONIDA_DATA_DIR"),
+            ("victory-amd", "JAXE_CACHE_DIR", "JAXE_DATA_DIR"),
+            ("revictory", "VICTORY_CACHE_DIR", "VICTORY_DATA_DIR"),
+            ("foxhound", "VICTORY_CACHE_DIR", "VICTORY_DATA_DIR"),
+            ("nvidia", "VICTORY_CACHE_DIR", "VICTORY_DATA_DIR"),
+        ];
+
+        for (id, cache_key, data_key) in cases {
+            let mut env = BTreeMap::new();
+            apply_branch_environment(id, r"C:\cache", r"C:\data", &mut env);
+            assert_eq!(env.get(cache_key).map(String::as_str), Some(r"C:\cache"));
+            assert_eq!(env.get(data_key).map(String::as_str), Some(r"C:\data"));
+            assert_eq!(
+                env.get("VIC_CACHE_DIR").map(String::as_str),
+                Some(r"C:\cache")
+            );
+            assert_eq!(
+                env.get("VIC_DATA_DIR").map(String::as_str),
+                Some(r"C:\data")
+            );
+        }
     }
 
     #[test]

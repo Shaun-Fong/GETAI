@@ -498,6 +498,11 @@ fn draw_general(ui: &mut Ui, painter: &egui::Painter, content_rect: Rect, settin
             "记录下载与校验的每一步",
             &mut settings.verbose_logs,
         ),
+        (
+            "显示所有版本",
+            "关闭时只显示已审核的构建，开启后列出全部版本",
+            &mut settings.show_all_versions,
+        ),
     ];
 
     let row_top = content_rect.top() + 112.0;
@@ -942,17 +947,29 @@ fn pick_folder(current: &str) -> Option<String> {
         .map(|path| path.to_string_lossy().into_owned())
 }
 
-fn draw_about(painter: &egui::Painter, content_rect: Rect, _app_version: &str) {
+fn draw_about(painter: &egui::Painter, content_rect: Rect, app_version: &str) {
     let center = content_rect.center();
+    let version = app_version
+        .trim_start_matches('v')
+        .split_once("-dev.")
+        .map(|(version, _)| version)
+        .unwrap_or_else(|| app_version.trim_start_matches('v'));
     painter.text(
-        Pos2::new(center.x, center.y - 14.0),
+        Pos2::new(center.x, center.y - 20.0),
         Align2::CENTER_CENTER,
-        "Vic Beta 0.1.0 By ShaunFong",
+        format!("Vic v{version}"),
         theme::strong(16.5),
         theme::text(),
     );
     painter.text(
-        Pos2::new(center.x, center.y + 18.0),
+        Pos2::new(center.x, center.y + 4.0),
+        Align2::CENTER_CENTER,
+        "By ShaunFong",
+        theme::regular(10.5),
+        theme::text_muted(),
+    );
+    painter.text(
+        Pos2::new(center.x, center.y + 34.0),
         Align2::CENTER_CENTER,
         "免费使用，请勿上当受骗 [交流群1128068673]",
         theme::regular(10.5),

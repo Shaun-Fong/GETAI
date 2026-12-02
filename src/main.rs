@@ -3,6 +3,7 @@
 mod announcement;
 mod app;
 mod data;
+mod firewall;
 mod gamecheck;
 mod icon;
 mod logs;
@@ -22,10 +23,8 @@ fn main() -> eframe::Result {
         eprintln!("Vic panic: {info}");
     }));
 
-    let channel = update::Channel::detect();
-    let channel_suffix = if channel.is_dev() { " · DEV" } else { "" };
     let viewport = egui::ViewportBuilder::default()
-        .with_title(format!("Vic v{}{channel_suffix}", update::CURRENT_VERSION))
+        .with_title(format!("Vic v{}", update::display_version()))
         .with_app_id("vic")
         .with_inner_size([1180.0 * theme::UI_SCALE, 780.0 * theme::UI_SCALE])
         .with_min_inner_size([1000.0 * theme::UI_SCALE, 680.0 * theme::UI_SCALE])
