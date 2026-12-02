@@ -23,6 +23,7 @@ use crate::data::{ActiveBuild, Branch, Settings};
 use crate::gamecheck::{self, CheckEvent, CheckMode, IntegrityReport};
 use crate::logs::{LogBook, LogLevel};
 use crate::packages::{self, Package};
+use crate::saves;
 use crate::settings;
 use crate::storage::{self, CacheStats};
 use crate::theme;
@@ -147,6 +148,22 @@ struct CacheNotice {
     text: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SaveJobKind {
+    Import,
+    Export,
+}
+
+struct SaveJob {
+    kind: SaveJobKind,
+    rx: Receiver<Result<saves::SaveSummary, String>>,
+}
+
+struct ToolsNotice {
+    ok: bool,
+    text: String,
+}
+
 struct VictoryOutput {
     line: String,
     stderr: bool,
@@ -189,6 +206,7 @@ pub struct VicApp {
     announcement_text: String,
     light_theme: bool,
     background_texture: Option<egui::TextureHandle>,
+    brand_icon: egui::TextureHandle,
     logs: LogBook,
     cache_input: String,
     cache_input_id: Option<String>,
@@ -196,6 +214,8 @@ pub struct VicApp {
     cache_stats: Option<(usize, PathBuf, CacheStats)>,
     cache_clear: Option<CacheClearJob>,
     cache_notice: Option<CacheNotice>,
+    save_job: Option<SaveJob>,
+    tools_notice: Option<ToolsNotice>,
 }
 
 impl VicApp {
@@ -206,6 +226,15 @@ impl VicApp {
         let channel = Channel::detect();
         let logs = LogBook::demo(update::CURRENT_VERSION, 0);
         let (download_tx, download_rx) = mpsc::channel();
+        let app_icon = crate::icon::app_icon();
+        let brand_icon = cc.egui_ctx.load_texture(
+            "vic-brand-icon",
+            egui::ColorImage::from_rgba_unmultiplied(
+                [app_icon.width as usize, app_icon.height as usize],
+                &app_icon.rgba,
+            ),
+            egui::TextureOptions::LINEAR,
+        );
 
         let mut app = Self {
             packages: Vec::new(),
@@ -236,6 +265,7 @@ impl VicApp {
             announcement_text: String::new(),
             light_theme: false,
             background_texture: None,
+            brand_icon,
             logs,
             cache_input: String::new(),
             cache_input_id: None,
@@ -243,6 +273,8 @@ impl VicApp {
             cache_stats: None,
             cache_clear: None,
             cache_notice: None,
+            save_job: None,
+            tools_notice: None,
         };
         theme::set_font_scale(app.settings.font_scale);
         app.background_texture = load_background(&cc.egui_ctx, &app.settings.background);
@@ -373,6 +405,141 @@ impl VicApp {
         if self.cache_clear.is_some() || self.cache_stats_job.is_some() {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
+    }
+
+    fn tick_saves(&mut self, ctx: &egui::Context) {
+        let done = self
+            .save_job
+            .as_ref()
+            .and_then(|job| match job.rx.try_recv() {
+                Ok(result) => Some((job.kind, result)),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => {
+                    Some((job.kind, Err("存档操作线程意外退出".to_owned())))
+                }
+            });
+        if let Some((kind, result)) = done {
+            self.save_job = None;
+            match result {
+                Ok(summary) => {
+                    let action = match kind {
+                        SaveJobKind::Import => "导入",
+                        SaveJobKind::Export => "导出",
+                    };
+                    self.logs.push(
+                        LogLevel::Success,
+                        "SAVES",
+                        format!(
+                            "{action}存档完成：{} · {} 个文件 · {}",
+                            summary.path.display(),
+                            summary.files,
+                            storage::format_bytes(summary.bytes)
+                        ),
+                    );
+                    self.tools_notice = Some(ToolsNotice {
+                        ok: true,
+                        text: format!(
+                            "存档{action}完成 · {} 个文件 · {}",
+                            summary.files,
+                            storage::format_bytes(summary.bytes)
+                        ),
+                    });
+                }
+                Err(error) => {
+                    let action = match kind {
+                        SaveJobKind::Import => "导入",
+                        SaveJobKind::Export => "导出",
+                    };
+                    self.logs.push(
+                        LogLevel::Error,
+                        "SAVES",
+                        format!("{action}存档失败：{error}"),
+                    );
+                    self.tools_notice = Some(ToolsNotice {
+                        ok: false,
+                        text: error,
+                    });
+                }
+            }
+            ctx.request_repaint();
+        }
+        if self.save_job.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(120));
+        }
+    }
+
+    fn save_data_root(&self) -> PathBuf {
+        storage::data_dir(Path::new(self.settings.working_dir.trim()))
+    }
+
+    fn start_save_import(&mut self, ctx: &egui::Context, archive: PathBuf) {
+        if self.save_job.is_some() || self.running_game.is_some() {
+            return;
+        }
+        let data_root = self.save_data_root();
+        let (tx, rx) = mpsc::channel();
+        let thread_archive = archive.clone();
+        let thread_ctx = ctx.clone();
+        let spawn = std::thread::Builder::new()
+            .name("vic-saves-import".to_owned())
+            .spawn(move || {
+                let result = saves::import_zip(&thread_archive, &data_root);
+                let _ = tx.send(result);
+                thread_ctx.request_repaint();
+            });
+        if let Err(error) = spawn {
+            self.tools_notice = Some(ToolsNotice {
+                ok: false,
+                text: format!("无法启动存档导入：{error}"),
+            });
+            return;
+        }
+        self.tools_notice = None;
+        self.save_job = Some(SaveJob {
+            kind: SaveJobKind::Import,
+            rx,
+        });
+        self.logs.push(
+            LogLevel::Info,
+            "SAVES",
+            format!("开始导入存档：{}", archive.display()),
+        );
+        ctx.request_repaint();
+    }
+
+    fn start_save_export(&mut self, ctx: &egui::Context, destination: PathBuf) {
+        if self.save_job.is_some() || self.running_game.is_some() {
+            return;
+        }
+        let data_root = self.save_data_root();
+        let (tx, rx) = mpsc::channel();
+        let thread_destination = destination.clone();
+        let thread_ctx = ctx.clone();
+        let spawn = std::thread::Builder::new()
+            .name("vic-saves-export".to_owned())
+            .spawn(move || {
+                let result = saves::export_zip(&data_root, &thread_destination);
+                let _ = tx.send(result);
+                thread_ctx.request_repaint();
+            });
+        if let Err(error) = spawn {
+            self.tools_notice = Some(ToolsNotice {
+                ok: false,
+                text: format!("无法启动存档导出：{error}"),
+            });
+            return;
+        }
+        self.tools_notice = None;
+        self.save_job = Some(SaveJob {
+            kind: SaveJobKind::Export,
+            rx,
+        });
+        self.logs.push(
+            LogLevel::Info,
+            "SAVES",
+            format!("开始导出存档：{}", destination.display()),
+        );
+        ctx.request_repaint();
     }
 
     fn start_cache_stats(&mut self, ctx: &egui::Context, branch: usize, path: PathBuf) {
@@ -1342,35 +1509,36 @@ impl VicApp {
             }
         }
 
-        let base = Pos2::new(rect.left() + 24.0, rect.top() + 31.0);
-        let vic_rect = painter.text(
-            base,
-            Align2::LEFT_CENTER,
-            "Vic",
-            theme::strong(23.0),
-            theme::text(),
+        let icon_rect = Rect::from_min_size(
+            Pos2::new(rect.left() + 24.0, rect.top() + 14.0),
+            Vec2::splat(42.0),
         );
+        egui::Image::from_texture(&self.brand_icon)
+            .corner_radius(8.0)
+            .paint_at(ui, icon_rect);
+        let text_x = icon_rect.right() + 12.0;
+        let version_y = rect.top() + 26.0;
         let version_rect = painter.text(
-            Pos2::new(vic_rect.right() + 8.0, base.y + 4.0),
+            Pos2::new(text_x, version_y),
             Align2::LEFT_CENTER,
             format!("v{}", update::CURRENT_VERSION),
-            theme::regular(11.5),
+            theme::regular(10.5),
             theme::text_faint(),
         );
         if self.channel.is_dev() {
             painter.text(
-                Pos2::new(version_rect.right() + 6.0, base.y + 4.0),
+                Pos2::new(version_rect.right() + 6.0, version_y),
                 Align2::LEFT_CENTER,
                 "DEV",
-                theme::strong(8.5),
+                theme::strong(8.0),
                 theme::accent(),
             );
         }
         painter.text(
-            Pos2::new(rect.left() + 24.0, rect.top() + 56.0),
+            Pos2::new(text_x, rect.top() + 46.0),
             Align2::LEFT_CENTER,
             "By ShaunFong",
-            theme::regular(11.5),
+            theme::regular(10.5),
             theme::text_muted(),
         );
 
@@ -3335,55 +3503,10 @@ impl VicApp {
                 theme::text_muted(),
             );
         }
-
-        let data_card = Rect::from_min_size(
-            Pos2::new(rect.left(), rect.top() + 326.0),
-            Vec2::new(rect.width(), 94.0),
-        );
-        painter.rect_filled(data_card, 6.0, theme::surface());
-        painter.rect_stroke(
-            data_card,
-            6.0,
-            Stroke::new(1.0, theme::border_soft()),
-            StrokeKind::Inside,
-        );
-        painter.text(
-            Pos2::new(data_card.left() + 16.0, data_card.top() + 20.0),
-            Align2::LEFT_CENTER,
-            "共享存档目录",
-            theme::strong(9.0),
-            theme::text_soft(),
-        );
-        let shared_pill = Rect::from_min_size(
-            Pos2::new(data_card.left() + 96.0, data_card.top() + 10.0),
-            Vec2::new(76.0, 20.0),
-        );
-        widgets::pill(
-            &painter,
-            shared_pill,
-            "所有分支共享",
-            theme::success(),
-            theme::tint(theme::success(), 28),
-            theme::strong(8.0),
-        );
-        painter.text(
-            Pos2::new(data_card.left() + 16.0, data_card.top() + 45.0),
-            Align2::LEFT_CENTER,
-            storage::data_dir(&working_dir).to_string_lossy(),
-            theme::mono(8.5),
-            theme::text_muted(),
-        );
-        painter.text(
-            Pos2::new(data_card.left() + 16.0, data_card.top() + 69.0),
-            Align2::LEFT_CENTER,
-            "存档位于 7952987A/saves，切换分支后仍会读取同一份进度",
-            theme::regular(8.5),
-            theme::text_faint(),
-        );
     }
 
     fn tools_tab(&mut self, ui: &mut Ui, rect: Rect) {
-        if rect.height() < 100.0 {
+        if rect.height() < 180.0 {
             return;
         }
         let painter = ui.painter().with_clip_rect(rect);
@@ -3397,48 +3520,211 @@ impl VicApp {
         painter.text(
             Pos2::new(rect.left(), rect.top() + 43.0),
             Align2::LEFT_CENTER,
-            "构建之后的维护工具会集中放在这里",
+            "共享存档的导入与导出",
             theme::regular(9.0),
             theme::text_muted(),
         );
 
-        let card = Rect::from_center_size(
-            Pos2::new(rect.center().x, rect.top() + 230.0),
-            Vec2::new(380.0, 160.0),
+        let section_y = rect.top() + 80.0;
+        painter.text(
+            Pos2::new(rect.left(), section_y),
+            Align2::LEFT_CENTER,
+            "存档",
+            theme::strong(9.5),
+            theme::accent(),
         );
-        painter.rect_filled(card, 8.0, theme::surface());
+        painter.line_segment(
+            [
+                Pos2::new(rect.left() + 30.0, section_y),
+                Pos2::new(rect.right(), section_y),
+            ],
+            Stroke::new(1.0, theme::border_soft()),
+        );
+
+        let working_dir = PathBuf::from(self.settings.working_dir.trim());
+        let data_root = storage::data_dir(&working_dir);
+        let saves_path = saves::saves_dir(&data_root);
+        let job_running = self.save_job.is_some();
+        let game_running = self.running_game.is_some();
+        let importing = matches!(
+            self.save_job.as_ref().map(|job| job.kind),
+            Some(SaveJobKind::Import)
+        );
+        let exporting = matches!(
+            self.save_job.as_ref().map(|job| job.kind),
+            Some(SaveJobKind::Export)
+        );
+        let busy = job_running || game_running;
+
+        let card = Rect::from_min_size(
+            Pos2::new(rect.left(), rect.top() + 96.0),
+            Vec2::new(rect.width(), 156.0),
+        );
+        painter.rect_filled(card, 6.0, theme::surface());
         painter.rect_stroke(
             card,
-            8.0,
+            6.0,
             Stroke::new(1.0, theme::border_soft()),
             StrokeKind::Inside,
         );
-        widgets::draw_sliders(
+
+        painter.text(
+            Pos2::new(card.left() + 18.0, card.top() + 22.0),
+            Align2::LEFT_CENTER,
+            "共享存档目录",
+            theme::strong(10.0),
+            theme::text_soft(),
+        );
+        let shared_pill = Rect::from_min_size(
+            Pos2::new(card.left() + 118.0, card.top() + 12.0),
+            Vec2::new(78.0, 20.0),
+        );
+        widgets::pill(
             &painter,
-            Pos2::new(card.center().x, card.top() + 52.0),
-            theme::text_faint(),
+            shared_pill,
+            "所有分支共享",
+            theme::success(),
+            theme::tint(theme::success(), 28),
+            theme::strong(8.0),
         );
         painter.text(
-            Pos2::new(card.center().x, card.top() + 82.0),
-            Align2::CENTER_CENTER,
-            "工具功能开发中",
-            theme::strong(13.0),
+            Pos2::new(card.left() + 18.0, card.top() + 53.0),
+            Align2::LEFT_CENTER,
+            data_root.to_string_lossy(),
+            theme::mono(8.5),
             theme::text_muted(),
         );
         painter.text(
-            Pos2::new(card.center().x, card.top() + 108.0),
-            Align2::CENTER_CENTER,
-            "这里会放置缓存迁移、日志打包与构建校验等工具",
-            theme::regular(9.0),
-            theme::text_faint(),
-        );
-        painter.text(
-            Pos2::new(card.center().x, card.top() + 136.0),
-            Align2::CENTER_CENTER,
-            "当前版本暂未开放",
+            Pos2::new(card.left() + 18.0, card.top() + 76.0),
+            Align2::LEFT_CENTER,
+            "存档位于 7952987A/saves · 切换分支后仍读取同一份进度",
             theme::regular(8.5),
             theme::text_faint(),
         );
+
+        let button_size = Vec2::new(104.0, 32.0);
+        let export_rect = Rect::from_min_size(
+            Pos2::new(card.right() - 18.0 - button_size.x, card.top() + 17.0),
+            button_size,
+        );
+        let import_rect = Rect::from_min_size(
+            Pos2::new(export_rect.left() - 10.0 - button_size.x, export_rect.top()),
+            button_size,
+        );
+        let can_import = !busy;
+        let can_export = can_import && saves_path.is_dir();
+        let import = widgets::table_action(
+            ui,
+            import_rect,
+            Id::new("vic-saves-import"),
+            ActionVariant::Download,
+            can_import,
+            if importing {
+                "导入中…"
+            } else {
+                "导入存档"
+            },
+        );
+        let export = widgets::table_action(
+            ui,
+            export_rect,
+            Id::new("vic-saves-export"),
+            ActionVariant::Upload,
+            can_export,
+            if exporting {
+                "导出中…"
+            } else {
+                "导出存档"
+            },
+        );
+
+        let status_y = card.top() + 124.0;
+        if job_running {
+            painter.text(
+                Pos2::new(card.left() + 18.0, status_y),
+                Align2::LEFT_CENTER,
+                if importing {
+                    "正在校验并导入存档…"
+                } else {
+                    "正在打包导出存档…"
+                },
+                theme::regular(8.5),
+                theme::text_muted(),
+            );
+        } else if let Some(notice) = &self.tools_notice {
+            painter.circle_filled(
+                Pos2::new(card.left() + 21.0, status_y),
+                2.2,
+                if notice.ok {
+                    theme::success()
+                } else {
+                    theme::accent()
+                },
+            );
+            painter.text(
+                Pos2::new(card.left() + 30.0, status_y),
+                Align2::LEFT_CENTER,
+                &notice.text,
+                theme::regular(8.5),
+                if notice.ok {
+                    theme::success()
+                } else {
+                    theme::accent()
+                },
+            );
+        } else if game_running {
+            painter.text(
+                Pos2::new(card.left() + 18.0, status_y),
+                Align2::LEFT_CENTER,
+                "游戏运行期间不可导入或导出存档",
+                theme::regular(8.5),
+                theme::text_faint(),
+            );
+        } else {
+            painter.text(
+                Pos2::new(card.left() + 18.0, status_y),
+                Align2::LEFT_CENTER,
+                "导入会替换现有 7952987A/saves，导出会生成同结构 ZIP",
+                theme::regular(8.5),
+                theme::text_faint(),
+            );
+        }
+
+        if import.clicked() {
+            if let Some(archive) = rfd::FileDialog::new()
+                .set_title("导入共享存档")
+                .add_filter("ZIP 压缩包", &["zip"])
+                .pick_file()
+            {
+                let answer = rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Warning)
+                    .set_title("导入共享存档")
+                    .set_description(format!(
+                        "将从以下压缩包导入 7952987A/saves：\n\n{}\n\n当前共享存档：\n{}\n\n现有 saves 目录会被替换，此操作不可撤销。",
+                        archive.display(),
+                        saves_path.display()
+                    ))
+                    .set_buttons(rfd::MessageButtons::OkCancel)
+                    .show();
+                if answer == rfd::MessageDialogResult::Ok {
+                    self.start_save_import(ui.ctx(), archive);
+                }
+            }
+        }
+        if export.clicked() {
+            if let Some(mut destination) = rfd::FileDialog::new()
+                .set_title("导出共享存档")
+                .set_directory(&data_root)
+                .set_file_name("7952987A.zip")
+                .add_filter("ZIP 压缩包", &["zip"])
+                .save_file()
+            {
+                if destination.extension().is_none() {
+                    destination.set_extension("zip");
+                }
+                self.start_save_export(ui.ctx(), destination);
+            }
+        }
     }
 
     fn logs_tab(&mut self, ui: &mut Ui, rect: Rect) {
@@ -4282,21 +4568,23 @@ impl eframe::App for VicApp {
         let ctx = ui.ctx().clone();
         self.tick_downloads(&ctx);
         self.tick_cache(&ctx);
+        self.tick_saves(&ctx);
         self.tick_update(&ctx);
         self.tick_catalog_refresh(&ctx);
         self.tick_integrity(&ctx);
         self.tick_game(&ctx);
 
         let full = ui.max_rect();
+        ui.painter().rect_filled(full, 0.0, theme::bg());
         if let Some(background) = &self.background_texture {
+            let opacity = self.settings.background_opacity.clamp(0.0, 1.0);
+            let tint = Color32::from_white_alpha((opacity * 255.0).round() as u8);
             ui.painter().image(
                 background.id(),
                 full,
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
+                tint,
             );
-        } else {
-            ui.painter().rect_filled(full, 0.0, theme::bg());
         }
 
         let footer_rect = Rect::from_min_max(
