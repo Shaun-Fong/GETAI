@@ -233,10 +233,10 @@ jobs:
             if [ "${FORCE:-false}" != "true" ] && [ "$FINGERPRINT" = "$PREV_FP" ]; then
               SKIP="true"
             fi
-            VERSION="${TODAY}.${GITHUB_RUN_NUMBER}-dev.${GITHUB_RUN_ATTEMPT}"
+            VERSION="${TODAY}.${GITHUB_RUN_NUMBER}"
             TAG="v${VERSION}"
             CHANNEL="dev"
-            PRERELEASE="true"
+            PRERELEASE="false"
             SOURCE_COMMIT=""
             VIC_COMMIT="$DEV_SHA"
             PREVIOUS_TAG="dev-latest"
@@ -797,9 +797,8 @@ jobs:
           set -euo pipefail
           gh release create "v${VERSION}" dist/* \
             --target "$VIC_COMMIT" \
-            --title "Vic Dev ${VERSION}" \
-            --prerelease \
-            --notes "Automated dev build ${VERSION} from ${VIC_COMMIT}."
+            --title "Vic ${VERSION}" \
+            --notes "Automated build ${VERSION} from ${VIC_COMMIT}."
           # Repoint the stable discoverability tag without touching old releases.
           gh release delete dev-latest --yes --cleanup-tag 2>/dev/null || true
           gh release create dev-latest dist/info.json \
