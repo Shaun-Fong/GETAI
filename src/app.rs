@@ -211,6 +211,7 @@ impl VicApp {
             background_texture: None,
             logs,
         };
+        theme::set_font_scale(app.settings.font_scale);
         app.background_texture = load_background(&cc.egui_ctx, &app.settings.background);
         app.begin_update_check(&cc.egui_ctx);
         app
@@ -1095,7 +1096,7 @@ impl VicApp {
             Pos2::new(rect.right() - 24.0, heading_y),
             Align2::RIGHT_CENTER,
             format!("{} 个分支", self.branches.len()),
-            theme::regular(9.5),
+            theme::regular(10.5),
             theme::text_faint(),
         );
 
@@ -1138,7 +1139,7 @@ impl VicApp {
             Pos2::new(vic_rect.right() + 8.0, base.y + 4.0),
             Align2::LEFT_CENTER,
             format!("v{}", update::CURRENT_VERSION),
-            theme::regular(10.5),
+            theme::regular(11.5),
             theme::text_faint(),
         );
         if self.channel.is_dev() {
@@ -1594,7 +1595,7 @@ impl VicApp {
             Pos2::new(scan_rect.left() - 14.0, rect.top() + 18.0),
             Align2::RIGHT_CENTER,
             "下载后即可激活",
-            theme::regular(9.0),
+            theme::regular(10.0),
             theme::text_faint(),
         );
 
@@ -1613,7 +1614,7 @@ impl VicApp {
 
         let columns = TableColumns::new(rect);
         let header_color = theme::text_faint();
-        let header_font = theme::regular(8.5);
+        let header_font = theme::regular(9.5);
         painter.text(
             Pos2::new(columns.name, header.center().y),
             Align2::LEFT_CENTER,
@@ -1726,14 +1727,14 @@ impl VicApp {
                         Pos2::new(columns.name, row_rect.top() + 22.0),
                         Align2::LEFT_CENTER,
                         &build.version,
-                        theme::strong(13.0),
+                        theme::strong(15.0),
                         text_color,
                     );
                     ui.painter().text(
                         Pos2::new(columns.name, row_rect.top() + 39.0),
                         Align2::LEFT_CENTER,
                         format!("#{}", build.commit),
-                        theme::mono(9.0),
+                        theme::mono(10.0),
                         theme::text_faint(),
                     );
 
@@ -1741,14 +1742,14 @@ impl VicApp {
                         Pos2::new(columns.date, row_rect.top() + 21.0),
                         Align2::LEFT_CENTER,
                         &build.date,
-                        theme::regular(10.5),
+                        theme::regular(12.0),
                         theme::text_secondary(),
                     );
                     ui.painter().text(
                         Pos2::new(columns.date, row_rect.top() + 38.0),
                         Align2::LEFT_CENTER,
                         &build.time,
-                        theme::regular(9.0),
+                        theme::regular(10.0),
                         theme::text_faint(),
                     );
 
@@ -1756,7 +1757,7 @@ impl VicApp {
                         Pos2::new(columns.size, row_rect.center().y),
                         Align2::LEFT_CENTER,
                         &build.size,
-                        theme::mono(9.5),
+                        theme::mono(10.5),
                         theme::text_muted(),
                     );
 
@@ -1786,7 +1787,7 @@ impl VicApp {
                         Pos2::new(columns.status + 12.0, row_rect.center().y),
                         Align2::LEFT_CENTER,
                         status.0,
-                        theme::regular(9.5),
+                        theme::regular(10.5),
                         status.1,
                     );
 
@@ -1905,15 +1906,23 @@ impl VicApp {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
             }
             let painter = ui.painter().with_clip_rect(rect);
+            let card = Rect::from_center_size(rect.center(), Vec2::new(360.0, 104.0));
+            painter.rect_filled(card, 8.0, theme::surface());
+            painter.rect_stroke(
+                card,
+                8.0,
+                Stroke::new(1.0, theme::border_soft()),
+                StrokeKind::Inside,
+            );
             painter.text(
-                rect.center() - Vec2::new(0.0, 10.0),
+                card.center() - Vec2::new(0.0, 12.0),
                 Align2::CENTER_CENTER,
                 "参数设置不可用",
                 theme::strong(15.0),
                 theme::text_faint(),
             );
             painter.text(
-                rect.center() + Vec2::new(0.0, 16.0),
+                card.center() + Vec2::new(0.0, 18.0),
                 Align2::CENTER_CENTER,
                 "请先在版本列表中激活当前分支",
                 theme::regular(10.5),
@@ -3554,6 +3563,7 @@ fn find_executable_below(
 
 impl eframe::App for VicApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        theme::set_font_scale(self.settings.font_scale);
         let ctx = ui.ctx().clone();
         self.tick_downloads(&ctx);
         self.tick_update(&ctx);
@@ -3648,6 +3658,10 @@ impl eframe::App for VicApp {
         }
         if self.settings_open != settings_before_open || self.settings != settings_before {
             self.settings.save();
+            if self.settings.font_scale != settings_before.font_scale {
+                theme::set_font_scale(self.settings.font_scale);
+                ctx.request_repaint();
+            }
         }
         self.remove_modal(&ctx);
         self.launch_error_modal(&ctx);

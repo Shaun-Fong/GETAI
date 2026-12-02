@@ -13,7 +13,7 @@ use crate::theme;
 use crate::widgets::{self, WindowControl};
 
 const WINDOW_W: f32 = 620.0;
-const WINDOW_H: f32 = 640.0;
+const WINDOW_H: f32 = 700.0;
 const TITLE_H: f32 = 72.0;
 const NAV_W: f32 = 154.0;
 const FOOTER_H: f32 = 72.0;
@@ -349,6 +349,85 @@ fn draw_nav_icon(painter: &egui::Painter, center: Pos2, page: Page, color: Color
     }
 }
 
+fn font_scale_row(ui: &mut Ui, painter: &egui::Painter, rect: Rect, settings: &mut Settings) {
+    let left = rect.left();
+    painter.text(
+        Pos2::new(left, rect.top() + 18.0),
+        Align2::LEFT_CENTER,
+        "\u{5b57}\u{4f53}\u{5927}\u{5c0f}",
+        theme::strong(10.5),
+        theme::text_soft(),
+    );
+    painter.text(
+        Pos2::new(left, rect.top() + 39.0),
+        Align2::LEFT_CENTER,
+        "\u{8c03}\u{6574}\u{542f}\u{52a8}\u{5668}\u{5168}\u{90e8}\u{6587}\u{5b57}\u{7684}\u{5927}\u{5c0f}",
+        theme::regular(8.5),
+        theme::text_faint(),
+    );
+
+    let center_y = rect.center().y;
+    let plus = Rect::from_center_size(
+        Pos2::new(rect.right() - 14.0, center_y),
+        Vec2::new(28.0, 28.0),
+    );
+    let minus = Rect::from_center_size(
+        Pos2::new(rect.right() - 14.0 - 28.0 - 6.0 - 66.0 - 6.0, center_y),
+        Vec2::new(28.0, 28.0),
+    );
+    let percent = Rect::from_min_max(
+        Pos2::new(minus.right() + 6.0, center_y - 14.0),
+        Pos2::new(plus.left() - 6.0, center_y + 14.0),
+    );
+
+    for (button_rect, label) in [(minus, "\u{2212}"), (plus, "+")] {
+        let response = ui.interact(
+            button_rect,
+            Id::new(("vic-font-button", label)),
+            Sense::click(),
+        );
+        let fill = if response.is_pointer_button_down_on() {
+            theme::surface_selected()
+        } else if response.hovered() {
+            theme::surface_hover()
+        } else {
+            theme::surface()
+        };
+        painter.rect_filled(button_rect, 6.0, fill);
+        painter.rect_stroke(
+            button_rect,
+            6.0,
+            Stroke::new(1.0, theme::border_soft()),
+            StrokeKind::Inside,
+        );
+        painter.text(
+            button_rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            theme::strong(15.0),
+            theme::text_secondary(),
+        );
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if response.clicked() {
+            let step = if label == "+" { 0.05 } else { -0.05 };
+            settings.font_scale = (settings.font_scale + step).clamp(0.85, 1.35);
+            theme::set_font_scale(settings.font_scale);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    painter.rect_filled(percent, 6.0, theme::surface());
+    painter.text(
+        percent.center(),
+        Align2::CENTER_CENTER,
+        format!("{:.0}%", settings.font_scale * 100.0),
+        theme::strong(11.5),
+        theme::text(),
+    );
+}
+
 fn draw_general(ui: &mut Ui, painter: &egui::Painter, content_rect: Rect, settings: &mut Settings) {
     let left = content_rect.left();
     let right = content_rect.right();
@@ -369,6 +448,12 @@ fn draw_general(ui: &mut Ui, painter: &egui::Painter, content_rect: Rect, settin
         theme::regular(8.5),
         theme::text_faint(),
     );
+
+    let font_row = Rect::from_min_max(
+        Pos2::new(left, content_rect.top() + 44.0),
+        Pos2::new(right, content_rect.top() + 104.0),
+    );
+    font_scale_row(ui, painter, font_row, settings);
 
     let mut rows = [
         (
@@ -393,7 +478,7 @@ fn draw_general(ui: &mut Ui, painter: &egui::Painter, content_rect: Rect, settin
         ),
     ];
 
-    let row_top = content_rect.top() + 48.0;
+    let row_top = content_rect.top() + 112.0;
     let row_h = 66.0;
     let row_count = rows.len();
     for (slot, (title, description, value)) in rows.iter_mut().enumerate() {

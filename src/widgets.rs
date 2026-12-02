@@ -501,21 +501,13 @@ pub fn tab(ui: &mut Ui, rect: Rect, label: &str, active: bool) -> Response {
     } else {
         theme::regular(13.0)
     };
-    ui.painter().text(
-        Pos2::new(rect.left() + 1.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        font,
-        color,
-    );
+    ui.painter()
+        .text(rect.center(), Align2::CENTER_CENTER, label, font, color);
 
     if active {
         let y = rect.bottom() - 3.0;
         ui.painter().rect_filled(
-            Rect::from_min_max(
-                Pos2::new(rect.left(), y),
-                Pos2::new(rect.left() + 26.0, y + 2.0),
-            ),
+            Rect::from_center_size(Pos2::new(rect.center().x, y + 1.0), Vec2::new(26.0, 2.0)),
             1.0,
             theme::accent(),
         );

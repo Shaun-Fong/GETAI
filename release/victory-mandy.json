@@ -3,7 +3,7 @@
   "name": "Mandy",
   "owner": "ProjectLeonida",
   "repo": "mandy",
-  "source_commit": "93ffc482146399e629c308003d31ec1b52d2dcb6",
+  "source_commit": "2172c1502c6c0bc0b57ba0065233852fb525f9a5",
   "source_branch": "main",
   "source_url": "https://github.com/ProjectLeonida/mandy",
   "platform": "windows-x86_64",
@@ -14,13 +14,172 @@
       "label": "GTA VI",
       "file_name": "game_scarlett_master.exe"
     },
-    "base_args": ["run", "--execute"],
-    "parameters": [],
+    "base_args": [
+      "run",
+      "--execute"
+    ],
+    "parameters": [
+      {
+        "id": "display_mode",
+        "label": "显示分辨率",
+        "group": "显示",
+        "help": "LEONIDA_DISPLAY_MODE；决定游戏窗口/交换链的分辨率。",
+        "control": {
+          "kind": "select",
+          "default": "2560x1440",
+          "choices": [
+            {
+              "label": "1920 × 1080",
+              "value": "1920x1080"
+            },
+            {
+              "label": "2560 × 1440",
+              "value": "2560x1440"
+            },
+            {
+              "label": "3440 × 1440",
+              "value": "3440x1440"
+            },
+            {
+              "label": "3840 × 2160",
+              "value": "3840x2160"
+            },
+            {
+              "label": "5120 × 1440",
+              "value": "5120x1440"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env",
+          "name": "LEONIDA_DISPLAY_MODE"
+        }
+      },
+      {
+        "id": "aspect",
+        "label": "窗口比例",
+        "group": "显示",
+        "help": "LEONIDA_ASPECT；21:9/32:9/43:18/auto，留空则沿用游戏比例。",
+        "control": {
+          "kind": "select",
+          "default": "",
+          "choices": [
+            {
+              "label": "跟随游戏",
+              "value": ""
+            },
+            {
+              "label": "21 : 9",
+              "value": "21:9"
+            },
+            {
+              "label": "32 : 9",
+              "value": "32:9"
+            },
+            {
+              "label": "43 : 18",
+              "value": "43:18"
+            },
+            {
+              "label": "按屏幕自动",
+              "value": "auto"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env_map",
+          "values": {
+            "": {},
+            "21:9": {
+              "LEONIDA_ASPECT": "21:9"
+            },
+            "32:9": {
+              "LEONIDA_ASPECT": "32:9"
+            },
+            "43:18": {
+              "LEONIDA_ASPECT": "43:18"
+            },
+            "auto": {
+              "LEONIDA_ASPECT": "auto"
+            }
+          }
+        }
+      },
+      {
+        "id": "present_scale",
+        "label": "画面缩放",
+        "group": "显示",
+        "help": "LEONIDA_PRESENT_SCALE；窗口比例不同时，fit 保留黑边，stretch 拉伸。",
+        "control": {
+          "kind": "select",
+          "default": "",
+          "choices": [
+            {
+              "label": "跟随窗口",
+              "value": ""
+            },
+            {
+              "label": "适配（黑边）",
+              "value": "fit"
+            },
+            {
+              "label": "拉伸铺满",
+              "value": "stretch"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env_map",
+          "values": {
+            "": {},
+            "fit": {
+              "LEONIDA_PRESENT_SCALE": "fit"
+            },
+            "stretch": {
+              "LEONIDA_PRESENT_SCALE": "stretch"
+            }
+          }
+        }
+      },
+      {
+        "id": "keyboard_pad",
+        "label": "键鼠映射手柄",
+        "group": "输入与兼容",
+        "help": "LEONIDA_KEYBOARD_PAD；窗口聚焦时把键鼠输入映射为手柄。",
+        "control": {
+          "kind": "toggle",
+          "default": true
+        },
+        "apply": {
+          "kind": "env",
+          "name": "LEONIDA_KEYBOARD_PAD"
+        }
+      },
+      {
+        "id": "skip_int3",
+        "label": "跳过软断言",
+        "group": "输入与兼容",
+        "help": "LEONIDA_SKIP_INT3；跳过标题的软断言并记录。",
+        "control": {
+          "kind": "toggle",
+          "default": true
+        },
+        "apply": {
+          "kind": "env",
+          "name": "LEONIDA_SKIP_INT3"
+        }
+      }
+    ],
     "notes": [
       "Leonida/Mandy D3D12 runtime.",
+      "Launch options follow scripts/play.ps1; LEONIDA_* controls are applied as environment variables.",
       "Bundled NVIDIA Streamline, AMD FidelityFX and Microsoft D3D12 runtime files.",
       "First start may translate shaders; this can take several minutes."
     ]
   },
-  "tags": ["Win10", "Win11", "N\u5361"]
+  "tags": [
+    "Win10",
+    "Win11",
+    "N卡"
+  ]
 }

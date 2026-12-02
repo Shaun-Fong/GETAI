@@ -88,6 +88,7 @@ pub struct Settings {
     pub game_dir: String,
     pub working_dir: String,
     pub background: String,
+    pub font_scale: f32,
 }
 
 impl Settings {
@@ -152,6 +153,7 @@ impl Default for Settings {
             game_dir: String::new(),
             working_dir: default_working_dir(),
             background: String::new(),
+            font_scale: 1.2,
         }
     }
 }
