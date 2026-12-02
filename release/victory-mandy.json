@@ -23,7 +23,7 @@
         "id": "display_mode",
         "label": "显示分辨率",
         "group": "显示",
-        "help": "LEONIDA_DISPLAY_MODE；决定游戏窗口/交换链的分辨率。",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "select",
           "default": "2560x1440",
@@ -37,7 +37,7 @@
               "value": "2560x1440"
             },
             {
-              "label": "3440 × 1440",
+              "label": "3440x1440",
               "value": "3440x1440"
             },
             {
@@ -45,7 +45,7 @@
               "value": "3840x2160"
             },
             {
-              "label": "5120 × 1440",
+              "label": "5120x1440",
               "value": "5120x1440"
             }
           ]
@@ -59,29 +59,29 @@
         "id": "aspect",
         "label": "窗口比例",
         "group": "显示",
-        "help": "LEONIDA_ASPECT；21:9/32:9/43:18/auto，留空则沿用游戏比例。",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "select",
           "default": "",
           "choices": [
             {
-              "label": "跟随游戏",
+              "label": "",
               "value": ""
             },
             {
-              "label": "21 : 9",
+              "label": "21:9",
               "value": "21:9"
             },
             {
-              "label": "32 : 9",
+              "label": "32:9",
               "value": "32:9"
             },
             {
-              "label": "43 : 18",
+              "label": "43:18",
               "value": "43:18"
             },
             {
-              "label": "按屏幕自动",
+              "label": "自动",
               "value": "auto"
             }
           ]
@@ -109,21 +109,21 @@
         "id": "present_scale",
         "label": "画面缩放",
         "group": "显示",
-        "help": "LEONIDA_PRESENT_SCALE；窗口比例不同时，fit 保留黑边，stretch 拉伸。",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "select",
           "default": "",
           "choices": [
             {
-              "label": "跟随窗口",
+              "label": "",
               "value": ""
             },
             {
-              "label": "适配（黑边）",
+              "label": "适应",
               "value": "fit"
             },
             {
-              "label": "拉伸铺满",
+              "label": "拉伸",
               "value": "stretch"
             }
           ]
@@ -142,10 +142,139 @@
         }
       },
       {
+        "id": "upscaler",
+        "label": "超分模式",
+        "group": "画面与帧生成",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "select",
+          "default": "dlss",
+          "choices": [
+            {
+              "label": "DLSS",
+              "value": "dlss"
+            },
+            {
+              "label": "拉伸",
+              "value": "stretch"
+            },
+            {
+              "label": "",
+              "value": ""
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env_map",
+          "values": {
+            "dlss": {
+              "LEONIDA_UPSCALE": "dlss"
+            },
+            "stretch": {
+              "LEONIDA_UPSCALE": "stretch"
+            },
+            "": {}
+          }
+        }
+      },
+      {
+        "id": "dlss_quality",
+        "label": "DLSS 质量",
+        "group": "画面与帧生成",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "select",
+          "default": "2",
+          "choices": [
+            {
+              "label": "关闭",
+              "value": "0"
+            },
+            {
+              "label": "开启 / 1 帧",
+              "value": "1"
+            },
+            {
+              "label": "2 帧",
+              "value": "2"
+            },
+            {
+              "label": "3 帧",
+              "value": "3"
+            },
+            {
+              "label": "5",
+              "value": "5"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env",
+          "name": "LEONIDA_DLSS_QUALITY"
+        }
+      },
+      {
+        "id": "frame_gen",
+        "label": "DLSS 帧生成",
+        "group": "画面与帧生成",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "select",
+          "default": "off",
+          "choices": [
+            {
+              "label": "关闭",
+              "value": "off"
+            },
+            {
+              "label": "2 帧",
+              "value": "2"
+            },
+            {
+              "label": "3 帧",
+              "value": "3"
+            },
+            {
+              "label": "4 帧",
+              "value": "4"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env_map",
+          "values": {
+            "off": {},
+            "2": {
+              "LEONIDA_FRAME_GEN": "2"
+            },
+            "3": {
+              "LEONIDA_FRAME_GEN": "3"
+            },
+            "4": {
+              "LEONIDA_FRAME_GEN": "4"
+            }
+          }
+        }
+      },
+      {
+        "id": "fsr_frame_gen",
+        "label": "FSR 3 帧生成",
+        "group": "画面与帧生成",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "toggle",
+          "default": false
+        },
+        "apply": {
+          "kind": "env",
+          "name": "LEONIDA_FSR_FRAMEGEN"
+        }
+      },
+      {
         "id": "keyboard_pad",
-        "label": "键鼠映射手柄",
-        "group": "输入与兼容",
-        "help": "LEONIDA_KEYBOARD_PAD；窗口聚焦时把键鼠输入映射为手柄。",
+        "label": "键盘映射档位",
+        "group": "输入",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "toggle",
           "default": true
@@ -157,9 +286,9 @@
       },
       {
         "id": "skip_int3",
-        "label": "跳过软断言",
-        "group": "输入与兼容",
-        "help": "LEONIDA_SKIP_INT3；跳过标题的软断言并记录。",
+        "label": "跳过 INT3",
+        "group": "输入",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "toggle",
           "default": true
@@ -171,15 +300,24 @@
       }
     ],
     "notes": [
-      "Leonida/Mandy D3D12 runtime.",
-      "Launch options follow scripts/play.ps1; LEONIDA_* controls are applied as environment variables.",
+      "Mandy/Leonida D3D12 runtime.",
+      "LEONIDA_DLSS_DIR, LEONIDA_STREAMLINE_DIR and LEONIDA_FIDELITYFX_DIR point at the bundled runtime files.",
+      "DLSS upscaling needs LEONIDA_UPSCALE=dlss; FSR 3 frame generation needs LEONIDA_FSR_FRAMEGEN=1.",
       "Bundled NVIDIA Streamline, AMD FidelityFX and Microsoft D3D12 runtime files.",
       "First start may translate shaders; this can take several minutes."
-    ]
+    ],
+    "env": {
+      "LEONIDA_DLSS_DIR": "{package}\\nvidia-sdk\\Streamline\\bin\\x64",
+      "LEONIDA_STREAMLINE_DIR": "{package}\\nvidia-sdk\\Streamline\\bin\\x64",
+      "LEONIDA_FIDELITYFX_DIR": "{package}\\fidelityfx"
+    }
   },
   "tags": [
     "Win10",
     "Win11",
     "N卡"
+  ],
+  "notes": [
+    "参数由 Vic 管理；不同版本的默认值可能随分支更新而变化。"
   ]
 }

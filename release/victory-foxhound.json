@@ -75,7 +75,7 @@
       {
         "id": "series",
         "label": "主机模式",
-        "help": "Series X 为默认；1080p 分辨率请同时选择 Series S 以匹配 Foxhound 启动器行为。",
+        "help": "调整该分支的 Victory 运行参数。",
         "group": "运行模式",
         "control": {
           "kind": "select",
@@ -102,7 +102,7 @@
       {
         "id": "resolution",
         "label": "输出分辨率",
-        "help": "Foxhound 启动器默认 2560×1440；1080p 需配合 Series S。",
+        "help": "调整该分支的 Victory 运行参数。",
         "group": "运行模式",
         "control": {
           "kind": "select",
@@ -113,11 +113,11 @@
               "value": "1440"
             },
             {
-              "label": "3440 × 1440",
+              "label": "3440",
               "value": "3440"
             },
             {
-              "label": "1920 × 1080",
+              "label": "1080",
               "value": "1080"
             },
             {
@@ -144,23 +144,23 @@
       },
       {
         "id": "fps",
-        "label": "帧率",
-        "help": "默认沿用游戏原生 30 fps；40/60 会改写帧间隔。",
+        "label": "帧率上限",
+        "help": "调整该分支的 Victory 运行参数。",
         "group": "运行模式",
         "control": {
           "kind": "select",
           "default": "title",
           "choices": [
             {
-              "label": "游戏原生 (30)",
+              "label": "跟随标题栏",
               "value": "title"
             },
             {
-              "label": "40 fps",
+              "label": "40 FPS",
               "value": "40"
             },
             {
-              "label": "60 fps",
+              "label": "60 FPS",
               "value": "60"
             }
           ]
@@ -181,7 +181,7 @@
       {
         "id": "dlss",
         "label": "DLSS",
-        "help": "Foxhound 默认 Balanced。此参数必须选择有效模式，不支持 off。",
+        "help": "调整该分支的 Victory 运行参数。",
         "group": "画面与帧生成",
         "control": {
           "kind": "select",
@@ -196,7 +196,7 @@
               "value": "quality"
             },
             {
-              "label": "平衡",
+              "label": "均衡",
               "value": "balanced"
             },
             {
@@ -229,8 +229,8 @@
       },
       {
         "id": "framegen",
-        "label": "帧生成",
-        "help": "默认关闭；1 为 DLSS 帧生成，fsr 为 AMD FSR 3，lossless 为 Lossless Scaling 准备窗口。",
+        "label": "帧生成倍率",
+        "help": "调整该分支的 Victory 运行参数。",
         "group": "画面与帧生成",
         "control": {
           "kind": "select",
@@ -241,15 +241,15 @@
               "value": "0"
             },
             {
-              "label": "开启 (2x)",
+              "label": "开启 / 1 帧",
               "value": "1"
             },
             {
-              "label": "AMD FSR 3",
+              "label": "FSR",
               "value": "fsr"
             },
             {
-              "label": "Lossless Scaling",
+              "label": "lossless",
               "value": "lossless"
             }
           ]
@@ -281,7 +281,7 @@
       {
         "id": "display",
         "label": "显示模式",
-        "help": "默认全屏。",
+        "help": "调整该分支的 Victory 运行参数。",
         "group": "画面与帧生成",
         "control": {
           "kind": "select",
@@ -308,9 +308,9 @@
       },
       {
         "id": "vram",
-        "label": "显存上限",
-        "help": "Auto 使用 Windows 报告值；也可固定 MB 预算。",
-        "group": "画质与内存",
+        "label": "显存容量",
+        "help": "调整该分支的 Victory 运行参数。",
+        "group": "加载与缓存",
         "control": {
           "kind": "select",
           "default": "auto",
@@ -320,31 +320,31 @@
               "value": "auto"
             },
             {
-              "label": "6 GB",
+              "label": "6",
               "value": "6"
             },
             {
-              "label": "8 GB",
+              "label": "8",
               "value": "8"
             },
             {
-              "label": "10 GB",
+              "label": "10",
               "value": "10"
             },
             {
-              "label": "12 GB",
+              "label": "12",
               "value": "12"
             },
             {
-              "label": "16 GB",
+              "label": "16",
               "value": "16"
             },
             {
-              "label": "20 GB",
+              "label": "20",
               "value": "20"
             },
             {
-              "label": "24 GB",
+              "label": "24",
               "value": "24"
             }
           ]
@@ -379,9 +379,9 @@
       },
       {
         "id": "textures",
-        "label": "纹理加载",
-        "help": "默认全部加载；按需加载可省显存。",
-        "group": "画质与内存",
+        "label": "纹理模式",
+        "help": "调整该分支的 Victory 运行参数。",
+        "group": "加载与缓存",
         "control": {
           "kind": "select",
           "default": "auto",
@@ -391,7 +391,7 @@
               "value": "auto"
             },
             {
-              "label": "全部加载",
+              "label": "清晰",
               "value": "sharp"
             },
             {
@@ -418,18 +418,18 @@
       {
         "id": "water",
         "label": "水面",
-        "help": "默认保留水面光照；无补丁模式更快但更暗。",
-        "group": "画质与内存",
+        "help": "调整该分支的 Victory 运行参数。",
+        "group": "加载与缓存",
         "control": {
           "kind": "select",
           "default": "light",
           "choices": [
             {
-              "label": "带光照",
+              "label": "轻量",
               "value": "light"
             },
             {
-              "label": "无暗块",
+              "label": "无补丁",
               "value": "nopatches"
             }
           ]
@@ -448,31 +448,31 @@
       },
       {
         "id": "ambient",
-        "label": "暗部亮度",
-        "help": "Foxhound 默认 0.8。",
+        "label": "环境光",
+        "help": "调整该分支的 Victory 运行参数。",
         "group": "画面与帧生成",
         "control": {
           "kind": "select",
           "default": "0.8",
           "choices": [
             {
-              "label": "更暗 0.6",
+              "label": "0.6",
               "value": "0.6"
             },
             {
-              "label": "默认 0.8",
+              "label": "0.8",
               "value": "0.8"
             },
             {
-              "label": "更亮 1.0",
+              "label": "1.0",
               "value": "1.0"
             },
             {
-              "label": "明亮 1.3",
+              "label": "1.3",
               "value": "1.3"
             },
             {
-              "label": "最亮 1.6",
+              "label": "1.6",
               "value": "1.6"
             }
           ]
@@ -484,27 +484,27 @@
       },
       {
         "id": "profile",
-        "label": "存档配置",
-        "help": "默认 Profile 1；2–4 使用独立存档目录。",
+        "label": "存档档位",
+        "help": "调整该分支的 Victory 运行参数。",
         "group": "运行模式",
         "control": {
           "kind": "select",
           "default": "1",
           "choices": [
             {
-              "label": "Profile 1",
+              "label": "开启 / 1 帧",
               "value": "1"
             },
             {
-              "label": "Profile 2",
+              "label": "2 帧",
               "value": "2"
             },
             {
-              "label": "Profile 3",
+              "label": "3 帧",
               "value": "3"
             },
             {
-              "label": "Profile 4",
+              "label": "4 帧",
               "value": "4"
             }
           ]
@@ -530,9 +530,9 @@
       },
       {
         "id": "log",
-        "label": "日志",
-        "help": "默认完整日志（info）。",
-        "group": "调试",
+        "label": "日志级别",
+        "help": "调整该分支的 Victory 运行参数。",
+        "group": "诊断",
         "control": {
           "kind": "select",
           "default": "full",
@@ -542,7 +542,7 @@
               "value": "full"
             },
             {
-              "label": "仅警告",
+              "label": "警告",
               "value": "warn"
             }
           ]
@@ -571,5 +571,8 @@
     "Win11",
     "N卡",
     "A卡"
+  ],
+  "notes": [
+    "参数由 Vic 管理；不同版本的默认值可能随分支更新而变化。"
   ]
 }

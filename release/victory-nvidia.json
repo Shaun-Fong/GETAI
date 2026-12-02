@@ -21,7 +21,7 @@
       {
         "id": "series",
         "label": "主机模式",
-        "help": "Series X 原生输出；Series S 使用更轻量的内置配置。",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "select",
           "default": "series-x",
@@ -46,7 +46,7 @@
       {
         "id": "resolution",
         "label": "输出分辨率",
-        "help": "1440 为 2560×1440；1080to1440 由游戏内部放大；4k 为 3840×2160。",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "select",
           "default": "1440",
@@ -74,7 +74,7 @@
       {
         "id": "fps",
         "label": "帧率上限",
-        "help": "30 接近游戏原生帧率；1000 表示不限制。",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "number",
           "default": 1000,
@@ -94,7 +94,7 @@
       {
         "id": "dlss",
         "label": "DLSS",
-        "help": "使用 NVIDIA DLSS 代替游戏自带放大；需要 NVIDIA 运行文件。",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "select",
           "default": "off",
@@ -112,7 +112,7 @@
               "value": "quality"
             },
             {
-              "label": "平衡",
+              "label": "均衡",
               "value": "balanced"
             },
             {
@@ -130,7 +130,7 @@
       {
         "id": "framegen",
         "label": "帧生成倍率",
-        "help": "0 为关闭；2–6 为开启的多帧生成倍率。",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "number",
           "default": 0,
@@ -149,8 +149,8 @@
       },
       {
         "id": "framegen_ready",
-        "label": "预启用帧生成",
-        "help": "启动时准备好但不开启，可在 F1 菜单中切换；可能影响首段性能。",
+        "label": "预生成帧开关",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "toggle",
           "default": false
@@ -165,7 +165,7 @@
       {
         "id": "fg_type",
         "label": "帧生成实现",
-        "help": "auto 会在支持时使用 DLSS，否则使用 AMD FSR 3。",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "select",
           "default": "fsr",
@@ -179,7 +179,7 @@
               "value": "dlss"
             },
             {
-              "label": "FSR 3",
+              "label": "FSR",
               "value": "fsr"
             }
           ]
@@ -193,7 +193,7 @@
       {
         "id": "preload",
         "label": "预加载着色器",
-        "help": "启动前编译全部着色器，耗时较长，但可减少首次游玩卡顿。",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "toggle",
           "default": false
@@ -207,8 +207,8 @@
       },
       {
         "id": "victory_texture_no_wait",
-        "label": "纹理不等待",
-        "help": "VICTORY_TEXTURE_NO_WAIT=1，纹理未就绪时不阻塞主线程。",
+        "label": "不等待纹理",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "toggle",
           "default": true
@@ -222,7 +222,7 @@
       {
         "id": "victory_join_copies",
         "label": "合并副本",
-        "help": "VICTORY_JOIN_COPIES=1。",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "number",
           "default": 1,
@@ -239,7 +239,7 @@
       {
         "id": "victory_show_after",
         "label": "显示后提交",
-        "help": "VICTORY_SHOW_AFTER=1。",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "number",
           "default": 1,
@@ -256,7 +256,7 @@
       {
         "id": "victory_join_parts",
         "label": "合并分片",
-        "help": "VICTORY_JOIN_PARTS=8。",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "number",
           "default": 8,
@@ -273,7 +273,7 @@
       {
         "id": "victory_upload_ahead",
         "label": "提前上传",
-        "help": "VICTORY_UPLOAD_AHEAD=1。",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "toggle",
           "default": true
@@ -287,7 +287,7 @@
       {
         "id": "victory_levels_on_demand",
         "label": "按需加载关卡",
-        "help": "VICTORY_LEVELS_ON_DEMAND=1。",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "toggle",
           "default": true
@@ -300,8 +300,8 @@
       },
       {
         "id": "victory_ambient_air",
-        "label": "环境空气感",
-        "help": "VICTORY_AMBIENT_AIR，环境光空气感强度。脚本默认 1.5。",
+        "label": "环境空气光",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "decimal",
           "default": 1.5,
@@ -318,7 +318,7 @@
       {
         "id": "victory_ambient",
         "label": "环境光强度",
-        "help": "VICTORY_AMBIENT，环境光整体强度。脚本默认 0.8。",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "decimal",
           "default": 0.8,
@@ -334,8 +334,8 @@
       },
       {
         "id": "victory_wide_back",
-        "label": "宽回写",
-        "help": "VICTORY_WIDE_BACK=1，使用宽回写路径。",
+        "label": "宽写回",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "toggle",
           "default": true
@@ -348,8 +348,8 @@
       },
       {
         "id": "victory_map_threads",
-        "label": "地图线程",
-        "help": "VICTORY_MAP_THREADS=1，地图加载线程数。",
+        "label": "映射线程",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "number",
           "default": 1,
@@ -365,8 +365,8 @@
       },
       {
         "id": "victory_relay",
-        "label": "中继批次",
-        "help": "VICTORY_RELAY=2，图形中继批次。",
+        "label": "中转缓存",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "number",
           "default": 2,
@@ -382,8 +382,8 @@
       },
       {
         "id": "victory_card_rehash_runs",
-        "label": "显存重哈希轮次",
-        "help": "VICTORY_CARD_REHASH_RUNS=1。",
+        "label": "缓存重哈希",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "number",
           "default": 1,
@@ -400,7 +400,7 @@
       {
         "id": "victory_indirect_window",
         "label": "间接窗口",
-        "help": "VICTORY_INDIRECT_WINDOW=1。",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "number",
           "default": 1,
@@ -416,8 +416,8 @@
       },
       {
         "id": "victory_relay_copy",
-        "label": "中继复制",
-        "help": "VICTORY_RELAY_COPY=1。",
+        "label": "中转复制",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "toggle",
           "default": true
@@ -430,8 +430,8 @@
       },
       {
         "id": "victory_card_steps",
-        "label": "显存步骤",
-        "help": "VICTORY_CARD_STEPS=2。",
+        "label": "缓存步数",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "number",
           "default": 2,
@@ -447,8 +447,8 @@
       },
       {
         "id": "victory_indirect_batch",
-        "label": "间接批次",
-        "help": "VICTORY_INDIRECT_BATCH=2。",
+        "label": "间接批处理",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "number",
           "default": 2,
@@ -464,8 +464,8 @@
       },
       {
         "id": "victory_card_awake",
-        "label": "显存保持唤醒",
-        "help": "VICTORY_CARD_AWAKE=0；开启后可能减少空闲等待，也可能卡住菜单。",
+        "label": "缓存保持唤醒",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "toggle",
           "default": false
@@ -478,8 +478,8 @@
       },
       {
         "id": "victory_thin",
-        "label": "薄资源",
-        "help": "VICTORY_THIN=1，启用薄资源路径。",
+        "label": "精简资源",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "toggle",
           "default": true
@@ -492,8 +492,8 @@
       },
       {
         "id": "victory_card_buffers_min_kb",
-        "label": "显存缓冲下限 (KB)",
-        "help": "VICTORY_CARD_BUFFERS_MIN_KB=64。",
+        "label": "缓存缓冲下限 (KB)",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "number",
           "default": 64,
@@ -509,8 +509,8 @@
       },
       {
         "id": "victory_log",
-        "label": "Victory 日志级别",
-        "help": "VICTORY_LOG，脚本默认 warn。日志位于 %LOCALAPPDATA%\\victory\\logs。",
+        "label": "日志级别",
+        "help": "调整该分支的 Victory 运行参数。",
         "control": {
           "kind": "select",
           "default": "warn",
@@ -532,7 +532,7 @@
               "value": "debug"
             },
             {
-              "label": "跟踪",
+              "label": "追踪",
               "value": "trace"
             }
           ]
@@ -556,5 +556,8 @@
     "Win11",
     "N卡",
     "A卡"
+  ],
+  "notes": [
+    "参数由 Vic 管理；不同版本的默认值可能随分支更新而变化。"
   ]
 }

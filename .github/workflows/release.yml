@@ -34,6 +34,8 @@ env:
   VAMD_BRANCH: main
   MANDY_REPO: ProjectLeonida/mandy
   MANDY_BRANCH: main
+  DARNER_REPO: TrustNo1-Coder/Darner
+  DARNER_BRANCH: main
   VIC_DEV_BRANCH: dev
 
 jobs:
@@ -51,6 +53,7 @@ jobs:
       rev_sha: ${{ steps.refs.outputs.rev_sha }}
       vamd_sha: ${{ steps.refs.outputs.vamd_sha }}
       mandy_sha: ${{ steps.refs.outputs.mandy_sha }}
+      darner_sha: ${{ steps.refs.outputs.darner_sha }}
       vic_commit: ${{ steps.release.outputs.vic_commit }}
       previous_tag: ${{ steps.release.outputs.previous_tag }}
       prerelease: ${{ steps.release.outputs.prerelease }}
@@ -132,7 +135,8 @@ jobs:
           REV_SHA=$(git ls-remote "https://github.com/${REV_REPO}.git" "refs/heads/${REV_BRANCH}" | cut -f1)
           VAMD_SHA="edddc19439146ba9d255eeb431e6ad40ec840dd3"
           MANDY_SHA=$(git ls-remote "https://github.com/${MANDY_REPO}.git" "refs/heads/${MANDY_BRANCH}" | cut -f1)
-          if [ -z "$DEV_SHA" ] || [ -z "$FOX_SHA" ] || [ -z "$REV_SHA" ] || [ -z "$VAMD_SHA" ] || [ -z "$MANDY_SHA" ]; then
+          DARNER_SHA=$(git ls-remote "https://codeberg.org/${DARNER_REPO}.git" "refs/heads/${DARNER_BRANCH}" | cut -f1)
+          if [ -z "$DEV_SHA" ] || [ -z "$FOX_SHA" ] || [ -z "$REV_SHA" ] || [ -z "$VAMD_SHA" ] || [ -z "$MANDY_SHA" ] || [ -z "$DARNER_SHA" ]; then
             echo "::error::Could not resolve all source commits"
             exit 1
           fi
@@ -141,11 +145,13 @@ jobs:
           printf 'rev_sha=%s\n' "$REV_SHA" >> "$GITHUB_OUTPUT"
           printf 'vamd_sha=%s\n' "$VAMD_SHA" >> "$GITHUB_OUTPUT"
           printf 'mandy_sha=%s\n' "$MANDY_SHA" >> "$GITHUB_OUTPUT"
+          printf 'darner_sha=%s\n' "$DARNER_SHA" >> "$GITHUB_OUTPUT"
           echo "Vic dev: $DEV_SHA"
           echo "Foxhound: $FOX_SHA"
           echo "ReVIctory: $REV_SHA"
           echo "victory-amd: $VAMD_SHA"
           echo "Mandy: $MANDY_SHA"
+          echo "Darner: $DARNER_SHA"
 
       - name: Fetch previous dev catalogue
         env:
@@ -172,6 +178,7 @@ jobs:
           REV_SHA: ${{ steps.refs.outputs.rev_sha }}
           VAMD_SHA: ${{ steps.refs.outputs.vamd_sha }}
           MANDY_SHA: ${{ steps.refs.outputs.mandy_sha }}
+          DARNER_SHA: ${{ steps.refs.outputs.darner_sha }}
         run: |
           set -euo pipefail
           TODAY=$(TZ=Asia/Shanghai date +%Y.%-m.%-d)
@@ -219,8 +226,9 @@ jobs:
             SPEC_REV=$(sha256sum release/victory-revictory.json | cut -d' ' -f1)
             SPEC_VAMD=$(sha256sum release/victory-victory-amd.json | cut -d' ' -f1)
             SPEC_MANDY=$(sha256sum release/victory-mandy.json | cut -d' ' -f1)
+            SPEC_DARNER=$(sha256sum release/victory-darner.json | cut -d' ' -f1)
             SCRIPT_HASH=$(cat scripts/update_manifest.py scripts/release_info.py Cargo.lock | sha256sum | cut -d' ' -f1)
-            FINGERPRINT=$(printf '%s\n' "$DEV_SHA" "$FOX_SHA" "$REV_SHA" "$VAMD_SHA" "$MANDY_SHA" "$SPEC_NV" "$SPEC_FOX" "$SPEC_REV" "$SPEC_VAMD" "$SPEC_MANDY" "$SCRIPT_HASH" | sha256sum | cut -d' ' -f1)
+            FINGERPRINT=$(printf '%s\n' "$DEV_SHA" "$FOX_SHA" "$REV_SHA" "$VAMD_SHA" "$MANDY_SHA" "$DARNER_SHA" "$SPEC_NV" "$SPEC_FOX" "$SPEC_REV" "$SPEC_VAMD" "$SPEC_MANDY" "$SPEC_DARNER" "$SCRIPT_HASH" | sha256sum | cut -d' ' -f1)
             SKIP="false"
             if [ "${FORCE:-false}" != "true" ] && [ "$FINGERPRINT" = "$PREV_FP" ]; then
               SKIP="true"
@@ -607,6 +615,86 @@ jobs:
           if-no-files-found: error
 
 
+  build-victory-darner:
+    name: Build Darner
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out Vic runtime scripts
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ needs.prepare.outputs.vic_commit }}
+          path: vic-source
+
+      - name: Clone Darner from Codeberg
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git clone --filter=blob:none --no-checkout "https://codeberg.org/$env:DARNER_REPO.git" darner
+          git -C darner fetch --depth 1 origin "${{ needs.prepare.outputs.darner_sha }}"
+          git -C darner checkout --detach FETCH_HEAD
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: darner
+
+      - name: Build Darner
+        working-directory: darner
+        run: cargo build --locked --release -p darner
+
+      - name: Smoke test Darner launcher
+        working-directory: darner
+        shell: pwsh
+        run: |
+          .\target\release\darner.exe play --help | Out-Host
+
+      - name: Bundle Darner runtime files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'dist\stage-darner'
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force $stage | Out-Null
+
+          & .\vic-source\scripts\runtime\get-nvidia-sdks.ps1 -To (Join-Path $stage 'nvidia-sdk')
+          & .\vic-source\scripts\runtime\get-amd-fsr.ps1 -To (Join-Path $stage 'fidelityfx')
+          & .\vic-source\scripts\runtime\get-d3d12.ps1 -To (Join-Path $stage 'D3D12')
+
+          Copy-Item .\darner\target\release\darner.exe (Join-Path $stage 'vic-darner.exe')
+          Copy-Item .\darner\LICENSE (Join-Path $stage 'DARNER-LICENSE.txt') -ErrorAction SilentlyContinue
+
+          @"
+          Darner runtime package
+          ======================
+          Includes the NVIDIA Streamline, AMD FidelityFX and Microsoft D3D12
+          runtime files required by Darner. Licences are stored beside DLLs.
+          Darner source: https://codeberg.org/$env:DARNER_REPO
+          Darner commit: ${{ needs.prepare.outputs.darner_sha }}
+          Built by Vic: ${{ needs.prepare.outputs.version }}
+          "@ | Set-Content (Join-Path $stage 'RUNTIME-README.txt') -Encoding utf8
+
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'dist\vic-darner-runtime.zip'
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+          $size = (Get-Item $zip).Length
+          if ($size -lt 50MB) { throw "Darner runtime archive is unexpectedly small: $size bytes" }
+          Write-Host ("Darner archive: {0:N1} MB" -f ($size / 1MB))
+
+      - name: Upload release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-victory-darner
+          path: dist/vic-darner-runtime.zip
+          if-no-files-found: error
+
+
   publish-dev:
     name: Publish dev
     needs:
@@ -616,6 +704,7 @@ jobs:
       - build-victory-revictory
       - build-victory-amd-package
       - build-victory-mandy
+      - build-victory-darner
     if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -655,6 +744,7 @@ jobs:
           REV_SHA: ${{ needs.prepare.outputs.rev_sha }}
           VAMD_SHA: ${{ needs.prepare.outputs.vamd_sha }}
           MANDY_SHA: ${{ needs.prepare.outputs.mandy_sha }}
+          DARNER_SHA: ${{ needs.prepare.outputs.darner_sha }}
           VIC_COMMIT: ${{ needs.prepare.outputs.vic_commit }}
         run: |
           set -euo pipefail
@@ -676,15 +766,22 @@ jobs:
             --package-source "revictory=$REV_SHA" \
             --package-source "victory-amd=$VAMD_SHA" \
             --package-source "mandy=$MANDY_SHA" \
+            --package-source "darner=$DARNER_SHA" \
             --vic-commit "$VIC_COMMIT" \
             --asset windows-x86_64=dist/vic-windows-x86_64.exe \
             --asset linux-x86_64=dist/vic-linux-x86_64 \
             --asset macos-aarch64=dist/vic-macos-aarch64 \
             --asset macos-x86_64=dist/vic-macos-x86_64 \
+            --package-source "foxhound=${{ needs.prepare.outputs.fox_sha }}" \
+            --package-source "revictory=${{ needs.prepare.outputs.rev_sha }}" \
+            --package-source "victory-amd=${{ needs.prepare.outputs.vamd_sha }}" \
+            --package-source "mandy=${{ needs.prepare.outputs.mandy_sha }}" \
+            --package-source "darner=${{ needs.prepare.outputs.darner_sha }}" \
             --package release/victory-foxhound.json=dist/vic-foxhound-runtime.zip \
             --package release/victory-revictory.json=dist/vic-revictory-runtime.zip \
             --package release/victory-victory-amd.json=dist/vic-victory-amd-runtime.zip \
             --package release/victory-mandy.json=dist/vic-mandy-runtime.zip \
+            --package release/victory-darner.json=dist/vic-darner-runtime.zip \
             "${ANNOUNCEMENT_ARGS[@]}" \
             "${PREVIOUS_ARGS[@]}" \
             --output dist/info.json
@@ -740,6 +837,10 @@ jobs:
           set -euo pipefail
           mkdir -p dev-info
           gh release download dev --pattern 'vic-foxhound-runtime.zip' --dir dist
+          gh release download dev --pattern 'vic-darner-runtime.zip' --dir dist
+          gh release download dev --pattern 'vic-revictory-runtime.zip' --dir dist
+          gh release download dev --pattern 'vic-victory-amd-runtime.zip' --dir dist
+          gh release download dev --pattern 'vic-mandy-runtime.zip' --dir dist
           gh release download dev --pattern 'info.json' --dir dev-info
 
       - name: Download previous stable catalogue
