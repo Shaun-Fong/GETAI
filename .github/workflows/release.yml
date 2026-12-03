@@ -843,7 +843,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: dist
-          name: asset-vic-windows-x86_64
+          name: asset-vic-windows-x86_64.exe
 
       - name: Build launcher catalogue
         env:
