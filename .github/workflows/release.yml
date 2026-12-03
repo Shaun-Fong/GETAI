@@ -45,7 +45,7 @@ env:
   VAMD_BRANCH: main
   MANDY_REPO: ProjectLeonida/mandy
   MANDY_BRANCH: main
-  DARNER_REPO: TrustNo1-Coder/Darner
+  DARNER_REPO: tyr0nsur/Darner
   DARNER_BRANCH: main
   VIC_DEV_BRANCH: dev
 
@@ -158,9 +158,7 @@ jobs:
             REV_SHA=$(git ls-remote "https://github.com/${REV_REPO}.git" "refs/heads/${REV_BRANCH}" | cut -f1 || true)
             VAMD_SHA="edddc19439146ba9d255eeb431e6ad40ec840dd3"
             MANDY_SHA=$(git ls-remote "https://github.com/${MANDY_REPO}.git" "refs/heads/${MANDY_BRANCH}" | cut -f1 || true)
-            # Darner currently lives on Codeberg but is no longer publicly
-            # reachable. Treat it as optional until a working source mirror exists.
-            DARNER_SHA=$(git ls-remote "https://codeberg.org/${DARNER_REPO}.git" "refs/heads/${DARNER_BRANCH}" 2>/dev/null | cut -f1 || true)
+            DARNER_SHA=$(git ls-remote "https://github.com/${DARNER_REPO}.git" "refs/heads/${DARNER_BRANCH}" 2>/dev/null | cut -f1 || true)
             if [ -z "$DEV_SHA" ] || [ -z "$FOX_SHA" ] || [ -z "$REV_SHA" ] || [ -z "$VAMD_SHA" ] || [ -z "$MANDY_SHA" ]; then
               echo "::error::Could not resolve required source commits"
               exit 1
@@ -667,11 +665,11 @@ jobs:
           ref: ${{ needs.prepare.outputs.vic_commit }}
           path: vic-source
 
-      - name: Clone Darner from Codeberg
+      - name: Clone Darner from GitHub
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          git clone --filter=blob:none --no-checkout "https://codeberg.org/$env:DARNER_REPO.git" darner
+          git clone --filter=blob:none --no-checkout "https://github.com/$env:DARNER_REPO.git" darner
           git -C darner fetch --depth 1 origin "${{ needs.prepare.outputs.darner_sha }}"
           git -C darner checkout --detach FETCH_HEAD
 
@@ -713,7 +711,7 @@ jobs:
           ======================
           Includes the NVIDIA Streamline, AMD FidelityFX and Microsoft D3D12
           runtime files required by Darner. Licences are stored beside DLLs.
-          Darner source: https://codeberg.org/$env:DARNER_REPO
+          Darner source: https://github.com/$env:DARNER_REPO
           Darner commit: ${{ needs.prepare.outputs.darner_sha }}
           Built by Vic: ${{ needs.prepare.outputs.version }}
           "@ | Set-Content (Join-Path $stage 'RUNTIME-README.txt') -Encoding utf8
