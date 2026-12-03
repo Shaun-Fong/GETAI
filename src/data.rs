@@ -53,6 +53,24 @@ impl LaunchSpec {
     }
 }
 
+impl Build {
+    /// Canonical URL for the exact source commit this build was produced from.
+    pub fn commit_url(&self) -> Option<String> {
+        let sha = self.package.source_commit.trim();
+        if sha.is_empty() {
+            return None;
+        }
+        let base = self.package.source_url.trim().trim_end_matches('/');
+        if !base.is_empty() {
+            return Some(format!("{base}/commit/{sha}"));
+        }
+        Some(format!(
+            "https://github.com/{}/{}/commit/{sha}",
+            self.package.owner, self.package.repo
+        ))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Branch {
     pub owner: String,
@@ -65,6 +83,37 @@ pub struct Branch {
     pub tags: Vec<String>,
     pub archived: bool,
     pub source_available: bool,
+}
+
+impl Branch {
+    /// Stable identity of this branch. Owner/repo are part of the key because
+    /// several Victory forks ship the same package id (notably Darner).
+    pub fn key(&self) -> String {
+        match self.builds.first() {
+            Some(build) => format!(
+                "{}|{}|{}",
+                build.package.id.to_ascii_lowercase(),
+                build.package.owner.to_ascii_lowercase(),
+                build.package.repo.to_ascii_lowercase()
+            ),
+            None => format!("{}/{}", self.owner, self.name).to_ascii_lowercase(),
+        }
+    }
+
+    /// Link to the repository this branch was built from.
+    pub fn repository_url(&self) -> String {
+        if let Some(build) = self.builds.first() {
+            let source = build.package.source_url.trim().trim_end_matches('/');
+            if !source.is_empty() {
+                return source.to_owned();
+            }
+            return format!(
+                "https://github.com/{}/{}",
+                build.package.owner, build.package.repo
+            );
+        }
+        format!("https://github.com/{}/{}", self.owner, self.name)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,15 +286,24 @@ pub fn branches_from_packages(packages: &[Package], working_dir: &Path) -> Vec<B
                 package.launch = template;
             }
         }
-        if !grouped.contains_key(&package.id) {
-            order.push(package.id.clone());
+        // A package id alone is not a branch identity: Darner has both the
+        // archived TrustNo1-Coder fork and the current TrustNo1 repository,
+        // and their builds must never be mixed into one version list.
+        let key = format!(
+            "{}|{}|{}",
+            package.id.to_ascii_lowercase(),
+            package.owner.to_ascii_lowercase(),
+            package.repo.to_ascii_lowercase()
+        );
+        if !grouped.contains_key(&key) {
+            order.push(key.clone());
         }
-        grouped.entry(package.id.clone()).or_default().push(package);
+        grouped.entry(key).or_default().push(package);
     }
 
     let mut branches = Vec::new();
-    for id in order {
-        let Some(mut group) = grouped.remove(&id) else {
+    for key in order {
+        let Some(mut group) = grouped.remove(&key) else {
             continue;
         };
         group.sort_by(|a, b| {
@@ -257,22 +315,27 @@ pub fn branches_from_packages(packages: &[Package], working_dir: &Path) -> Vec<B
         group.retain(|package| seen_versions.insert(package.version.clone()));
 
         let latest = &group[0];
+        let id = latest.id.clone();
         let (latest_date, latest_time) = split_timestamp(&latest.built_at);
         let mut tags = if latest.tags.is_empty() {
             default_tags(&id)
         } else {
             latest.tags.clone()
         };
-        if latest.archived {
+        // The Codeberg Darner repository is gone. Keep its builds for people
+        // who still have them installed, but never present them as active.
+        let legacy_archived = id.eq_ignore_ascii_case("darner")
+            && latest.owner.eq_ignore_ascii_case("TrustNo1-Coder");
+        let archived = latest.archived || legacy_archived;
+        let source_available = latest.source_available && !legacy_archived;
+        if archived {
             tags.push("已归档".to_owned());
-        } else if !latest.source_available {
+        } else if !source_available {
             tags.push("源不可用".to_owned());
         }
-        let accent = accent_for(&id);
+        let accent = accent_for(&key);
         let owner = latest.owner.clone();
         let name = latest.name.clone();
-        let archived = latest.archived;
-        let source_available = latest.source_available;
 
         let mut builds = Vec::new();
         let mut latest_launch = None;
@@ -393,6 +456,51 @@ mod tests {
         assert_eq!(branch.builds[0].commit, "63b902f");
         assert_eq!(branch.builds[0].size, "13.8 MB");
         assert_eq!(branch.launch.args_line(), "play");
+    }
+
+    #[test]
+    fn darner_forks_are_separate_branches_and_the_old_one_is_archived() {
+        let mut old = package();
+        old.id = "darner".to_owned();
+        old.name = "Darner".to_owned();
+        old.owner = "TrustNo1-Coder".to_owned();
+        old.repo = "Darner".to_owned();
+        old.version = "2026.12.2.21".to_owned();
+        old.source_url = "https://codeberg.org/TrustNo1-Coder/Darner".to_owned();
+        old.source_commit = "0f8f872aa4d2b75c4a7705ff9926acef9024f285".to_owned();
+
+        let mut current = package();
+        current.id = "darner".to_owned();
+        current.name = "Darner".to_owned();
+        current.owner = "TrustNo1".to_owned();
+        current.repo = "Darner".to_owned();
+        current.version = "2026.12.3.29".to_owned();
+        current.source_url = "https://codefloe.com/TrustNo1/Darner".to_owned();
+        current.source_commit = "4db98e011d361da9ded0303a7beab6a1a47fc08f".to_owned();
+
+        let branches = branches_from_packages(&[old, current], Path::new("C:/Vic"));
+        assert_eq!(branches.len(), 2);
+        let archived = branches
+            .iter()
+            .find(|branch| branch.owner == "TrustNo1-Coder")
+            .unwrap();
+        assert!(archived.archived);
+        assert!(!archived.source_available);
+        assert_eq!(archived.builds.len(), 1);
+        assert_eq!(archived.builds[0].version, "v2026.12.2.21");
+        assert!(archived.repository_url().contains("codeberg.org"));
+
+        let current = branches
+            .iter()
+            .find(|branch| branch.owner == "TrustNo1")
+            .unwrap();
+        assert!(!current.archived);
+        assert_eq!(current.builds.len(), 1);
+        assert_eq!(current.builds[0].version, "v2026.12.3.29");
+        assert_eq!(
+            current.builds[0].commit_url().as_deref(),
+            Some("https://codefloe.com/TrustNo1/Darner/commit/4db98e011d361da9ded0303a7beab6a1a47fc08f")
+        );
     }
 
     #[test]

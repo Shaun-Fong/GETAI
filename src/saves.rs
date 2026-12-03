@@ -283,6 +283,209 @@ pub fn import_zip(archive_path: &Path, data_root: &Path) -> Result<SaveSummary, 
     Ok(summary)
 }
 
+pub fn import_dir(source: &Path, data_root: &Path) -> Result<SaveSummary, String> {
+    import_dir_with_progress(source, data_root, |_| {})
+}
+
+/// Import a real saves directory (for example one of the per-fork
+/// LocalAppData folders) over the shared saves directory.
+///
+/// The source is fully copied into staging before the current shared saves are
+/// swapped out, so a failed copy never leaves the shared slot half-written.
+pub fn import_dir_with_progress(
+    source: &Path,
+    data_root: &Path,
+    mut progress: impl FnMut(f32),
+) -> Result<SaveSummary, String> {
+    let data_root = if data_root.is_absolute() {
+        data_root.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(data_root)
+    };
+    if !source.is_dir() {
+        return Err(format!("本地存档目录不存在：{}", source.display()));
+    }
+    if is_symlink(source) {
+        return Err("本地存档目录不能是符号链接".to_owned());
+    }
+
+    let saves = saves_dir(&data_root);
+    if let Some(parent) = saves.parent() {
+        if let Ok(metadata) = fs::symlink_metadata(parent) {
+            if metadata.file_type().is_symlink() {
+                return Err("存档目录不能是符号链接".to_owned());
+            }
+        }
+    }
+    if let Ok(metadata) = fs::symlink_metadata(&saves) {
+        if metadata.file_type().is_symlink() {
+            return Err("存档目录不能是符号链接".to_owned());
+        }
+        if !saves.is_dir() {
+            return Err(format!("存档路径不是文件夹：{}", saves.display()));
+        }
+    }
+
+    if let (Ok(source_path), Ok(saves_path)) = (fs::canonicalize(source), fs::canonicalize(&saves))
+    {
+        if source_path == saves_path
+            || source_path.starts_with(&saves_path)
+            || saves_path.starts_with(&source_path)
+        {
+            return Err("源目录不能与当前共享存档目录重叠".to_owned());
+        }
+    }
+
+    let total = measure_tree(source, 0)?;
+    if total > IMPORT_LIMIT {
+        return Err("存档目录过大".to_owned());
+    }
+
+    let staging = data_root.join(format!(".vic-saves-import-{}", unique_suffix()));
+    let staging_saves = saves_dir(&staging);
+    fs::create_dir_all(&staging_saves).map_err(|error| format!("无法创建临时解压目录：{error}"))?;
+    progress(0.0);
+
+    let result = (|| {
+        let mut summary = SaveSummary {
+            path: saves.clone(),
+            ..SaveSummary::default()
+        };
+        let mut copied = 0_u64;
+        copy_tree(
+            source,
+            &staging_saves,
+            &mut summary,
+            &mut copied,
+            total,
+            &mut progress,
+        )?;
+        progress(1.0);
+        Ok::<_, String>(summary)
+    })();
+
+    let mut summary = match result {
+        Ok(summary) => summary,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(error);
+        }
+    };
+
+    let Some(archive_root) = saves.parent() else {
+        let _ = fs::remove_dir_all(&staging);
+        return Err("共享存档目录无效".to_owned());
+    };
+    if let Err(error) = fs::create_dir_all(archive_root) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(format!("无法创建共享存档目录：{error}"));
+    }
+
+    let backup = data_root.join(format!(".vic-saves-backup-{}", unique_suffix()));
+    let had_existing = saves.exists();
+    if had_existing {
+        if let Err(error) = fs::rename(&saves, &backup) {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(format!("无法备份原存档：{error}"));
+        }
+    }
+    if let Err(error) = fs::rename(&staging_saves, &saves) {
+        if had_existing {
+            let _ = fs::rename(&backup, &saves);
+        }
+        let _ = fs::remove_dir_all(&staging);
+        return Err(format!("无法替换存档目录：{error}"));
+    }
+    let _ = fs::remove_dir_all(&staging);
+    if had_existing {
+        let _ = fs::remove_dir_all(&backup);
+    }
+    summary.path = saves;
+    Ok(summary)
+}
+
+fn measure_tree(directory: &Path, depth: usize) -> Result<u64, String> {
+    if depth > 48 {
+        return Err("存档目录层级过深".to_owned());
+    }
+    let mut total = 0_u64;
+    let entries = fs::read_dir(directory)
+        .map_err(|error| format!("无法读取存档目录 {}：{error}", directory.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("无法读取存档条目：{error}"))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|error| format!("无法读取存档条目类型：{error}"))?;
+        if file_type.is_symlink() {
+            return Err(format!("存档目录包含符号链接：{}", entry.path().display()));
+        }
+        if file_type.is_dir() {
+            total = total.saturating_add(measure_tree(&entry.path(), depth + 1)?);
+        } else if file_type.is_file() {
+            total = total.saturating_add(
+                entry
+                    .metadata()
+                    .map_err(|error| format!("无法读取存档文件信息：{error}"))?
+                    .len(),
+            );
+        } else {
+            return Err(format!(
+                "存档目录包含不支持的文件：{}",
+                entry.path().display()
+            ));
+        }
+    }
+    Ok(total)
+}
+
+fn copy_tree(
+    source: &Path,
+    destination: &Path,
+    summary: &mut SaveSummary,
+    copied: &mut u64,
+    total: u64,
+    progress: &mut impl FnMut(f32),
+) -> Result<(), String> {
+    fs::create_dir_all(destination)
+        .map_err(|error| format!("无法创建存档目录 {}：{error}", destination.display()))?;
+    let entries = fs::read_dir(source)
+        .map_err(|error| format!("无法读取存档目录 {}：{error}", source.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("无法读取存档条目：{error}"))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|error| format!("无法读取存档条目类型：{error}"))?;
+        if file_type.is_symlink() {
+            return Err(format!("存档目录包含符号链接：{}", entry.path().display()));
+        }
+        let target = destination.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_tree(&entry.path(), &target, summary, copied, total, progress)?;
+        } else if file_type.is_file() {
+            let size = entry
+                .metadata()
+                .map_err(|error| format!("无法读取存档文件信息：{error}"))?
+                .len();
+            fs::copy(entry.path(), &target)
+                .map_err(|error| format!("无法复制存档文件 {}：{error}", entry.path().display()))?;
+            summary.files = summary.files.saturating_add(1);
+            summary.bytes = summary.bytes.saturating_add(size);
+            *copied = copied.saturating_add(size);
+            if total > 0 {
+                progress((*copied as f64 / total as f64).clamp(0.0, 1.0) as f32);
+            }
+        } else {
+            return Err(format!(
+                "存档目录包含不支持的文件：{}",
+                entry.path().display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn save_relative(path: &Path) -> Option<PathBuf> {
     let base = Path::new(SAVE_FOLDER).join(SAVES_DIR);
     if path == base {
@@ -441,6 +644,30 @@ mod tests {
         import_zip(&archive, &target).unwrap();
         assert!(!saves_dir(&target).join("old-slot").exists());
         assert!(saves_dir(&target).join("slot-1/save.dat").is_file());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn import_directory_replaces_existing_saves_and_reports_progress() {
+        let root = temp_dir("dir-replace");
+        let seeded = root.join("local-saves");
+        seed_saves(&seeded);
+        let source = saves_dir(&seeded);
+        let target = root.join("target");
+        fs::create_dir_all(saves_dir(&target).join("old-slot")).unwrap();
+        fs::write(saves_dir(&target).join("old-slot/old.sav"), b"old").unwrap();
+
+        let mut reported = Vec::new();
+        let imported =
+            import_dir_with_progress(&source, &target, |value| reported.push(value)).unwrap();
+        assert_eq!(imported.files, 2);
+        assert!(!saves_dir(&target).join("old-slot").exists());
+        assert_eq!(
+            fs::read(saves_dir(&target).join("slot-1/save.dat")).unwrap(),
+            b"victory-save"
+        );
+        assert_eq!(reported.first().copied(), Some(0.0));
+        assert_eq!(reported.last().copied(), Some(1.0));
         let _ = fs::remove_dir_all(root);
     }
 }
