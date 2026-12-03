@@ -1,19 +1,30 @@
 name: Release
 
 on:
-  # Scheduled checks are dispatched from main by scheduler.yml because GitHub
-  # only executes cron workflows from the repository's default branch.
+  # Manual launcher release. The hourly scheduler dispatches this workflow with
+  # packages_only=true and never builds or publishes Vic.
   workflow_dispatch:
     inputs:
+      packages_only:
+        description: Build and publish branch packages without building Vic
+        required: false
+        type: boolean
+        default: true
+      launcher_version:
+        description: Launcher version for packages_only=false (for example 2026.12.3.3)
+        required: false
+        type: string
+        default: ""
       force:
-        description: Build dev even when the source fingerprint is unchanged
+        description: Build even when the source fingerprint is unchanged
         required: false
         type: boolean
         default: false
+  # Publish the launcher only for a version tag pushed on the release branch.
+  # A tag from any other branch is rejected by the prepare job.
   push:
-    branches:
-      - dev
-      - main
+    tags:
+      - "v*"
 
 permissions:
   contents: write
@@ -57,11 +68,12 @@ jobs:
       vic_commit: ${{ steps.release.outputs.vic_commit }}
       previous_tag: ${{ steps.release.outputs.previous_tag }}
       prerelease: ${{ steps.release.outputs.prerelease }}
+      packages_only: ${{ steps.release.outputs.packages_only }}
     steps:
-      - name: Check out dev source
+      - name: Check out source
         uses: actions/checkout@v4
         with:
-          ref: dev
+          ref: ${{ github.ref }}
           fetch-depth: 0
 
       - name: Validate NVIDIA launch manifest
@@ -153,17 +165,15 @@ jobs:
           echo "Mandy: $MANDY_SHA"
           echo "Darner: $DARNER_SHA"
 
-      - name: Fetch previous dev catalogue
+      - name: Fetch previous packages catalogue
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p previous
-          if ! gh release download dev-latest --pattern info.json --dir previous 2>/dev/null; then
-            if ! gh release download dev --pattern info.json --dir previous 2>/dev/null; then
-              echo "No previous dev info.json; this will be a first build"
-              rm -f previous/info.json
-            fi
+          if ! gh release download packages-info-dev --pattern packages.json --dir previous 2>/dev/null; then
+            echo "No previous packages.json; this will be a first package build"
+            rm -f previous/packages.json
           fi
 
       - name: Compute version and fingerprint
@@ -171,8 +181,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
-          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
           FORCE: ${{ inputs.force }}
+          PACKAGES_ONLY: ${{ inputs.packages_only }}
+          LAUNCHER_VERSION: ${{ inputs.launcher_version }}
           DEV_SHA: ${{ steps.refs.outputs.dev_sha }}
           FOX_SHA: ${{ steps.refs.outputs.fox_sha }}
           REV_SHA: ${{ steps.refs.outputs.rev_sha }}
@@ -182,84 +194,90 @@ jobs:
         run: |
           set -euo pipefail
           TODAY=$(TZ=Asia/Shanghai date +%Y.%-m.%-d)
-          MODE="dev"
-          if [ "$EVENT_NAME" = "push" ] && [ "$REF" = "refs/heads/main" ]; then
-            MODE="stable"
-          fi
-
-          PREV_DEV_VERSION=""
-          PREV_FP=""
-          PREV_SOURCE=""
-          if [ -f previous/info.json ]; then
-            PREV_DEV_VERSION=$(python -c 'import json; print(json.load(open("previous/info.json", encoding="utf-8")).get("release", ""))')
-            PREV_FP=$(python -c 'import json; print((json.load(open("previous/info.json", encoding="utf-8")).get("build") or {}).get("fingerprint", ""))')
-            PREV_SOURCE=$(python -c 'import json; p=json.load(open("previous/info.json", encoding="utf-8")).get("packages") or []; print(p[0].get("source_commit", "") if p else "")')
-          fi
-
-          if [ "$MODE" = "stable" ]; then
-            if [ ! -f previous/info.json ]; then
-              echo "::error::No dev release exists. Push a successful dev build before approving on main."
-              exit 1
-            fi
-            if [ -z "$PREV_SOURCE" ]; then
-              echo "::error::The latest dev info.json has no package source_commit."
-              exit 1
-            fi
-            PREV_TAG=$(gh release list --limit 100 --json tagName,isPrerelease \
-              --jq '[.[] | select(.isPrerelease == false)][0].tagName // ""')
-            N=0
-            if [[ "$PREV_TAG" == "v${TODAY}."* ]]; then
-              N=$(( ${PREV_TAG##*.} + 1 ))
-            fi
-            VERSION="${TODAY}.${N}"
-            TAG="v${VERSION}"
-            CHANNEL="stable"
-            PRERELEASE="false"
-            SKIP="false"
-            FINGERPRINT="$PREV_FP"
-            SOURCE_COMMIT="$PREV_SOURCE"
-            VIC_COMMIT="$DEV_SHA"
-            PREVIOUS_TAG="$PREV_TAG"
+          if [ "$EVENT_NAME" = "push" ]; then
+            # A version tag is a launcher release, never a package run.
+            PACKAGES_ONLY="false"
           else
-            SPEC_NV=$(sha256sum release/victory-nvidia.json | cut -d' ' -f1)
-            SPEC_FOX=$(sha256sum release/victory-foxhound.json | cut -d' ' -f1)
-            SPEC_REV=$(sha256sum release/victory-revictory.json | cut -d' ' -f1)
-            SPEC_VAMD=$(sha256sum release/victory-victory-amd.json | cut -d' ' -f1)
-            SPEC_MANDY=$(sha256sum release/victory-mandy.json | cut -d' ' -f1)
-            SPEC_DARNER=$(sha256sum release/victory-darner.json | cut -d' ' -f1)
-            SCRIPT_HASH=$(cat scripts/update_manifest.py scripts/release_info.py Cargo.lock | sha256sum | cut -d' ' -f1)
-            FINGERPRINT=$(printf '%s\n' "$DEV_SHA" "$FOX_SHA" "$REV_SHA" "$VAMD_SHA" "$MANDY_SHA" "$DARNER_SHA" "$SPEC_NV" "$SPEC_FOX" "$SPEC_REV" "$SPEC_VAMD" "$SPEC_MANDY" "$SPEC_DARNER" "$SCRIPT_HASH" | sha256sum | cut -d' ' -f1)
+            PACKAGES_ONLY="${PACKAGES_ONLY:-true}"
+          fi
+
+          PREV_FP=""
+          if [ -f previous/packages.json ]; then
+            PREV_FP=$(python -c 'import json; print(json.load(open("previous/packages.json", encoding="utf-8")).get("fingerprint", ""))')
+          fi
+
+          SPEC_NV=$(sha256sum release/victory-nvidia.json | cut -d' ' -f1)
+          SPEC_FOX=$(sha256sum release/victory-foxhound.json | cut -d' ' -f1)
+          SPEC_REV=$(sha256sum release/victory-revictory.json | cut -d' ' -f1)
+          SPEC_VAMD=$(sha256sum release/victory-victory-amd.json | cut -d' ' -f1)
+          SPEC_MANDY=$(sha256sum release/victory-mandy.json | cut -d' ' -f1)
+          SPEC_DARNER=$(sha256sum release/victory-darner.json | cut -d' ' -f1)
+          SCRIPT_HASH=$(cat scripts/update_manifest.py scripts/release_info.py scripts/package_catalog.py Cargo.lock | sha256sum | cut -d' ' -f1)
+          # Vic changes should not rebuild fork packages. Include only fork
+          # revisions, package specs and the packaging scripts.
+          FINGERPRINT=$(printf '%s\n' "$FOX_SHA" "$REV_SHA" "$VAMD_SHA" "$MANDY_SHA" "$DARNER_SHA" "$SPEC_NV" "$SPEC_FOX" "$SPEC_REV" "$SPEC_VAMD" "$SPEC_MANDY" "$SPEC_DARNER" "$SCRIPT_HASH" | sha256sum | cut -d' ' -f1)
+          CHANNEL="dev"
+          PRERELEASE="false"
+          SOURCE_COMMIT=""
+          VIC_COMMIT="$DEV_SHA"
+          PREVIOUS_TAG="dev-latest"
+          FINGERPRINT_VALUE="$FINGERPRINT"
+
+          if [ "$PACKAGES_ONLY" = "true" ]; then
+            VERSION="${TODAY}.${GITHUB_RUN_NUMBER}"
+            TAG="pkg-${VERSION}"
             SKIP="false"
             if [ "${FORCE:-false}" != "true" ] && [ "$FINGERPRINT" = "$PREV_FP" ]; then
               SKIP="true"
             fi
-            VERSION="${TODAY}.${GITHUB_RUN_NUMBER}"
+          else
+            if [ "$EVENT_NAME" = "push" ]; then
+              if [[ "$REF_NAME" != v* ]]; then
+                echo "::error::Launcher tags must look like v<version>."
+                exit 1
+              fi
+              git fetch --no-tags origin release:refs/remotes/origin/release
+              if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/release; then
+                echo "::error::Launcher tags must be pushed on the release branch."
+                exit 1
+              fi
+              VERSION="${REF_NAME#v}"
+            else
+              if [ "$REF_NAME" != "release" ]; then
+                echo "::error::Manual launcher releases must be dispatched from the release branch."
+                exit 1
+              fi
+              VERSION="${LAUNCHER_VERSION#v}"
+            fi
+            if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+              echo "::error::Invalid launcher version '$VERSION'. Set launcher_version (for example 2026.12.3.3) or push a v<version> tag."
+              exit 1
+            fi
             TAG="v${VERSION}"
-            CHANNEL="dev"
-            PRERELEASE="false"
-            SOURCE_COMMIT=""
-            VIC_COMMIT="$DEV_SHA"
-            PREVIOUS_TAG="dev-latest"
+            SKIP="false"
+            # A manual/tag launcher release is always intentional and must not be skipped.
+            FINGERPRINT="launcher:${VERSION}:${DEV_SHA}"
+            FINGERPRINT_VALUE="$FINGERPRINT"
           fi
 
           printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
           printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
           printf 'channel=%s\n' "$CHANNEL" >> "$GITHUB_OUTPUT"
           printf 'skip=%s\n' "$SKIP" >> "$GITHUB_OUTPUT"
-          printf 'fingerprint=%s\n' "$FINGERPRINT" >> "$GITHUB_OUTPUT"
+          printf 'fingerprint=%s\n' "$FINGERPRINT_VALUE" >> "$GITHUB_OUTPUT"
           printf 'source_commit=%s\n' "$SOURCE_COMMIT" >> "$GITHUB_OUTPUT"
           printf 'vic_commit=%s\n' "$VIC_COMMIT" >> "$GITHUB_OUTPUT"
           printf 'previous_tag=%s\n' "$PREVIOUS_TAG" >> "$GITHUB_OUTPUT"
           printf 'prerelease=%s\n' "$PRERELEASE" >> "$GITHUB_OUTPUT"
-          echo "Mode: $CHANNEL; version: $VERSION; skip: $SKIP"
-          echo "Fingerprint: $FINGERPRINT"
-          echo "NVIDIA package source: frozen previous"
+          printf 'packages_only=%s\n' "$PACKAGES_ONLY" >> "$GITHUB_OUTPUT"
+          echo "Packages only: $PACKAGES_ONLY; version: $VERSION; skip: $SKIP"
+          echo "Fingerprint: $FINGERPRINT_VALUE"
           echo "Vic source: $VIC_COMMIT"
 
   build-vic:
     name: Build Vic (${{ matrix.artifact }})
     needs: prepare
-    if: needs.prepare.outputs.skip != 'true'
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.packages_only != 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -339,7 +357,7 @@ jobs:
   build-victory-foxhound:
     name: Build Foxhound
     needs: prepare
-    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev'
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -420,7 +438,7 @@ jobs:
   build-victory-revictory:
     name: Build ReVIctory
     needs: prepare
-    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev'
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -486,7 +504,7 @@ jobs:
   build-victory-amd-package:
     name: Build victory-amd
     needs: prepare
-    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev'
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -552,7 +570,7 @@ jobs:
   build-victory-mandy:
     name: Build Mandy
     needs: prepare
-    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev'
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true'
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -621,7 +639,7 @@ jobs:
   build-victory-darner:
     name: Build Darner
     needs: prepare
-    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev'
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true'
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -698,17 +716,16 @@ jobs:
           if-no-files-found: error
 
 
-  publish-dev:
-    name: Publish dev
+  publish-packages:
+    name: Publish branch packages
     needs:
       - prepare
-      - build-vic
       - build-victory-foxhound
       - build-victory-revictory
       - build-victory-amd-package
       - build-victory-mandy
       - build-victory-darner
-    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev'
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.packages_only == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -717,185 +734,147 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.vic_commit }}
 
-      - name: Download built assets
+      - name: Download package artifacts
         uses: actions/download-artifact@v4
         with:
           path: dist
-          pattern: asset-*
+          pattern: asset-victory-*
           merge-multiple: true
 
-      - name: Download previous dev catalogue
+      - name: Download previous package catalogue
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p previous
-          if ! gh release download dev-latest --pattern info.json --dir previous 2>/dev/null; then
-            if ! gh release download dev --pattern info.json --dir previous 2>/dev/null; then
-              rm -f previous/info.json
-            fi
-          fi
+          gh release download packages-info-dev --pattern packages.json --dir previous || true
 
-      - name: Generate info.json
+      - name: Build package catalogue
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           TAG: ${{ needs.prepare.outputs.tag }}
-          CHANNEL: ${{ needs.prepare.outputs.channel }}
           FINGERPRINT: ${{ needs.prepare.outputs.fingerprint }}
-          SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
           FOX_SHA: ${{ needs.prepare.outputs.fox_sha }}
           REV_SHA: ${{ needs.prepare.outputs.rev_sha }}
           VAMD_SHA: ${{ needs.prepare.outputs.vamd_sha }}
           MANDY_SHA: ${{ needs.prepare.outputs.mandy_sha }}
           DARNER_SHA: ${{ needs.prepare.outputs.darner_sha }}
-          VIC_COMMIT: ${{ needs.prepare.outputs.vic_commit }}
         run: |
           set -euo pipefail
-          ANNOUNCEMENT_ARGS=()
-          if [ -f announcement.txt ]; then
-            ANNOUNCEMENT_ARGS=(--announcement-file announcement.txt)
-          fi
           PREVIOUS_ARGS=()
-          if [ -f previous/info.json ]; then
-            PREVIOUS_ARGS=(--previous previous/info.json)
+          if [ -f previous/packages.json ]; then
+            PREVIOUS_ARGS=(--previous previous/packages.json)
           fi
-          python scripts/release_info.py \
+          python scripts/package_catalog.py \
             --version "$VERSION" \
             --tag "$TAG" \
-            --channel "$CHANNEL" \
+            --channel dev \
             --fingerprint "$FINGERPRINT" \
-            --source-commit "$SOURCE_COMMIT" \
-            --package-source "foxhound=$FOX_SHA" \
-            --package-source "revictory=$REV_SHA" \
-            --package-source "victory-amd=$VAMD_SHA" \
-            --package-source "mandy=$MANDY_SHA" \
-            --package-source "darner=$DARNER_SHA" \
-            --vic-commit "$VIC_COMMIT" \
-            --asset windows-x86_64=dist/vic-windows-x86_64.exe \
-            --package-source "foxhound=${{ needs.prepare.outputs.fox_sha }}" \
-            --package-source "revictory=${{ needs.prepare.outputs.rev_sha }}" \
-            --package-source "victory-amd=${{ needs.prepare.outputs.vamd_sha }}" \
-            --package-source "mandy=${{ needs.prepare.outputs.mandy_sha }}" \
-            --package-source "darner=${{ needs.prepare.outputs.darner_sha }}" \
+            --output dist/packages.json \
             --package release/victory-foxhound.json=dist/vic-foxhound-runtime.zip \
             --package release/victory-revictory.json=dist/vic-revictory-runtime.zip \
             --package release/victory-victory-amd.json=dist/vic-victory-amd-runtime.zip \
             --package release/victory-mandy.json=dist/vic-mandy-runtime.zip \
             --package release/victory-darner.json=dist/vic-darner-runtime.zip \
-            "${ANNOUNCEMENT_ARGS[@]}" \
-            "${PREVIOUS_ARGS[@]}" \
-            --output dist/info.json
-          python -m json.tool dist/info.json > /dev/null
-          ls -lh dist
+            --source "foxhound=$FOX_SHA" \
+            --source "revictory=$REV_SHA" \
+            --source "victory-amd=$VAMD_SHA" \
+            --source "mandy=$MANDY_SHA" \
+            --source "darner=$DARNER_SHA" \
+            "${PREVIOUS_ARGS[@]}"
+          python -m json.tool dist/packages.json > /dev/null
 
-      - name: Publish dev release
+      - name: Publish package assets
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
           VIC_COMMIT: ${{ needs.prepare.outputs.vic_commit }}
         run: |
           set -euo pipefail
-          gh release create "v${VERSION}" dist/* \
+          gh release create "$TAG" dist/*.zip \
             --target "$VIC_COMMIT" \
-            --title "Vic ${VERSION}" \
-            --notes "Automated build ${VERSION} from ${VIC_COMMIT}."
-          # Repoint the stable discoverability tag without touching old releases.
-          gh release delete dev-latest --yes --cleanup-tag 2>/dev/null || true
-          gh release create dev-latest dist/info.json \
-            --target "$VIC_COMMIT" \
-            --title "Vic dev catalogue" \
-            --prerelease \
-            --notes "Pointer to the newest dev manifest."
+            --title "Victory packages ${VERSION}" \
+            --notes "Scheduled branch packages ${VERSION} from ${VIC_COMMIT}."
+          gh release upload packages-info-dev dist/packages.json --clobber
+          echo "Published package catalogue ${VERSION}"
 
-  publish-stable:
-    name: Publish stable (main approval)
+  publish-dev:
+    name: Publish launcher
     needs:
       - prepare
       - build-vic
-    if: needs.prepare.outputs.channel == 'stable' && (github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'ci:'))
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.packages_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Check out approved dev source
+      - name: Check out source
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.vic_commit }}
 
-      - name: Download Vic assets
+      - name: Download Vic
         uses: actions/download-artifact@v4
         with:
           path: dist
-          pattern: asset-vic-*
-          merge-multiple: true
+          name: asset-vic-windows-x86_64
 
-      - name: Download tested Victory packages and dev manifest
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          mkdir -p dev-info
-          gh release download dev --pattern 'vic-foxhound-runtime.zip' --dir dist
-          gh release download dev --pattern 'vic-darner-runtime.zip' --dir dist
-          gh release download dev --pattern 'vic-revictory-runtime.zip' --dir dist
-          gh release download dev --pattern 'vic-victory-amd-runtime.zip' --dir dist
-          gh release download dev --pattern 'vic-mandy-runtime.zip' --dir dist
-          gh release download dev --pattern 'info.json' --dir dev-info
-
-      - name: Download previous stable catalogue
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PREV_TAG: ${{ needs.prepare.outputs.previous_tag }}
-        run: |
-          set -euo pipefail
-          mkdir -p previous
-          if [ -n "$PREV_TAG" ]; then
-            gh release download "$PREV_TAG" --pattern info.json --dir previous 2>/dev/null || true
-          fi
-
-      - name: Generate info.json
+      - name: Build launcher catalogue
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           TAG: ${{ needs.prepare.outputs.tag }}
-          CHANNEL: ${{ needs.prepare.outputs.channel }}
-          FINGERPRINT: ${{ needs.prepare.outputs.fingerprint }}
-          SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
-          VIC_COMMIT: ${{ needs.prepare.outputs.vic_commit }}
         run: |
           set -euo pipefail
-          ANNOUNCEMENT_ARGS=()
-          if [ -f announcement.txt ]; then
-            ANNOUNCEMENT_ARGS=(--announcement-file announcement.txt)
-          fi
-          PREVIOUS_ARGS=()
-          if [ -f previous/info.json ]; then
-            PREVIOUS_ARGS=(--previous previous/info.json)
-          fi
-          python scripts/release_info.py \
-            --version "$VERSION" \
-            --tag "$TAG" \
-            --channel "$CHANNEL" \
-            --fingerprint "$FINGERPRINT" \
-            --source-commit "$SOURCE_COMMIT" \
-            --vic-commit "$VIC_COMMIT" \
-            --asset windows-x86_64=dist/vic-windows-x86_64.exe \
-            --package release/victory-foxhound.json=dist/vic-foxhound-runtime.zip \
-            --package release/victory-revictory.json=dist/vic-revictory-runtime.zip \
-            --package release/victory-victory-amd.json=dist/vic-victory-amd-runtime.zip \
-            --package release/victory-mandy.json=dist/vic-mandy-runtime.zip \
-            "${ANNOUNCEMENT_ARGS[@]}" \
-            "${PREVIOUS_ARGS[@]}" \
-            --output dist/info.json
-          python -m json.tool dist/info.json > /dev/null
+          mkdir -p dist
+          mv dist/vic-windows-x86_64.exe "dist/Vic-${TAG}-windows-x86_64.exe"
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          tag = os.environ["TAG"]
+          asset = f"Vic-{tag}-windows-x86_64.exe"
+          path = Path("dist") / asset
+          announcement = ""
+          if Path("announcement.txt").exists():
+              announcement = Path("announcement.txt").read_text(encoding="utf-8")
+          catalogue = {
+              "schema": 2,
+              "channel": "stable",
+              "announcement": announcement,
+              "launcher": {
+                  "version": version,
+                  "files": {
+                      "windows-x86_64": {
+                          "url": f"https://github.com/Shaun-Fong/GETAI/releases/download/{tag}/{asset}",
+                          "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                          "size": path.stat().st_size,
+                      }
+                  },
+              },
+          }
+          Path("dist/launcher.json").write_text(
+              json.dumps(catalogue, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
+          python -m json.tool dist/launcher.json > /dev/null
           ls -lh dist
 
-      - name: Publish stable release
+      - name: Publish launcher release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
           VIC_COMMIT: ${{ needs.prepare.outputs.vic_commit }}
         run: |
           set -euo pipefail
-          gh release create "v${VERSION}" dist/* \
+          ASSET="dist/Vic-${TAG}-windows-x86_64.exe"
+          gh release create "$TAG" "$ASSET" \
             --target "$VIC_COMMIT" \
             --title "Vic ${VERSION}" \
-            --notes "Stable release ${VERSION}, approved by a main-branch push. Built from dev ${VIC_COMMIT}; NVIDIA package is the exact dev-tested ${FINGERPRINT:-asset}."
+            --notes "Manual launcher release ${VERSION} from ${VIC_COMMIT}."
+          gh release upload launcher-info-dev dist/launcher.json --clobber
+          echo "Published launcher v${VERSION}"
