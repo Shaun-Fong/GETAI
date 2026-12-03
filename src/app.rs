@@ -2274,17 +2274,22 @@ impl VicApp {
         let painter = ui.painter().with_clip_rect(rect);
 
         if self.branches.is_empty() {
+            let checking = matches!(self.update_state, UpdateState::Checking);
             painter.text(
                 rect.center() - Vec2::new(0.0, 14.0),
                 Align2::CENTER_CENTER,
-                "暂无可用的 Victory 构建",
+                if checking {
+                    "正在加载中…"
+                } else {
+                    "暂无可用的 Victory 构建"
+                },
                 theme::strong(15.0),
                 theme::text_soft(),
             );
             painter.text(
                 rect.center() + Vec2::new(0.0, 12.0),
                 Align2::CENTER_CENTER,
-                if matches!(self.update_state, UpdateState::Checking) {
+                if checking {
                     "正在从发布频道同步构建目录…"
                 } else {
                     "请检查网络，或在设置中确认更新频道。"

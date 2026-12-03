@@ -322,12 +322,14 @@ pub fn branches_from_packages(packages: &[Package], working_dir: &Path) -> Vec<B
         } else {
             latest.tags.clone()
         };
-        // The Codeberg Darner repository is gone. Keep its builds for people
-        // who still have them installed, but never present them as active.
-        let legacy_archived = id.eq_ignore_ascii_case("darner")
-            && latest.owner.eq_ignore_ascii_case("TrustNo1-Coder");
-        let archived = latest.archived || legacy_archived;
-        let source_available = latest.source_available && !legacy_archived;
+        // Both Darner upstreams are gone. Keep their builds for people who
+        // still have them installed, but never present them as active.
+        let upstream_archived = id.eq_ignore_ascii_case("darner")
+            && (latest.owner.eq_ignore_ascii_case("TrustNo1-Coder")
+                || (latest.owner.eq_ignore_ascii_case("TrustNo1")
+                    && latest.repo.eq_ignore_ascii_case("Darner")));
+        let archived = latest.archived || upstream_archived;
+        let source_available = latest.source_available && !upstream_archived;
         if archived {
             tags.push("已归档".to_owned());
         } else if !source_available {
@@ -459,7 +461,7 @@ mod tests {
     }
 
     #[test]
-    fn darner_forks_are_separate_branches_and_the_old_one_is_archived() {
+    fn darner_forks_are_separate_and_both_upstreams_are_archived() {
         let mut old = package();
         old.id = "darner".to_owned();
         old.name = "Darner".to_owned();
@@ -494,7 +496,8 @@ mod tests {
             .iter()
             .find(|branch| branch.owner == "TrustNo1")
             .unwrap();
-        assert!(!current.archived);
+        assert!(current.archived);
+        assert!(!current.source_available);
         assert_eq!(current.builds.len(), 1);
         assert_eq!(current.builds[0].version, "v2026.12.3.29");
         assert_eq!(
