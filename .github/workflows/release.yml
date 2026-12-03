@@ -140,17 +140,34 @@ jobs:
         id: refs
         env:
           GH_TOKEN: ${{ github.token }}
+          PACKAGES_ONLY: ${{ github.event_name == 'push' && 'false' || inputs.packages_only }}
         run: |
           set -euo pipefail
           DEV_SHA=$(git rev-parse HEAD)
-          FOX_SHA=$(git ls-remote "https://github.com/${FOX_REPO}.git" "refs/heads/${FOX_BRANCH}" | cut -f1)
-          REV_SHA=$(git ls-remote "https://github.com/${REV_REPO}.git" "refs/heads/${REV_BRANCH}" | cut -f1)
-          VAMD_SHA="edddc19439146ba9d255eeb431e6ad40ec840dd3"
-          MANDY_SHA=$(git ls-remote "https://github.com/${MANDY_REPO}.git" "refs/heads/${MANDY_BRANCH}" | cut -f1)
-          DARNER_SHA=$(git ls-remote "https://codeberg.org/${DARNER_REPO}.git" "refs/heads/${DARNER_BRANCH}" | cut -f1)
-          if [ -z "$DEV_SHA" ] || [ -z "$FOX_SHA" ] || [ -z "$REV_SHA" ] || [ -z "$VAMD_SHA" ] || [ -z "$MANDY_SHA" ] || [ -z "$DARNER_SHA" ]; then
-            echo "::error::Could not resolve all source commits"
-            exit 1
+          if [ "$PACKAGES_ONLY" != "true" ]; then
+            # A launcher release only needs Vic. Fork outages must never block it.
+            FOX_SHA=""
+            REV_SHA=""
+            VAMD_SHA=""
+            MANDY_SHA=""
+            DARNER_SHA=""
+            echo "Launcher release: skipping fork source resolution"
+          else
+            export GIT_TERMINAL_PROMPT=0
+            FOX_SHA=$(git ls-remote "https://github.com/${FOX_REPO}.git" "refs/heads/${FOX_BRANCH}" | cut -f1 || true)
+            REV_SHA=$(git ls-remote "https://github.com/${REV_REPO}.git" "refs/heads/${REV_BRANCH}" | cut -f1 || true)
+            VAMD_SHA="edddc19439146ba9d255eeb431e6ad40ec840dd3"
+            MANDY_SHA=$(git ls-remote "https://github.com/${MANDY_REPO}.git" "refs/heads/${MANDY_BRANCH}" | cut -f1 || true)
+            # Darner currently lives on Codeberg but is no longer publicly
+            # reachable. Treat it as optional until a working source mirror exists.
+            DARNER_SHA=$(git ls-remote "https://codeberg.org/${DARNER_REPO}.git" "refs/heads/${DARNER_BRANCH}" 2>/dev/null | cut -f1 || true)
+            if [ -z "$DEV_SHA" ] || [ -z "$FOX_SHA" ] || [ -z "$REV_SHA" ] || [ -z "$VAMD_SHA" ] || [ -z "$MANDY_SHA" ]; then
+              echo "::error::Could not resolve required source commits"
+              exit 1
+            fi
+            if [ -z "$DARNER_SHA" ]; then
+              echo "::warning::Darner source is unavailable; keeping the previous Darner package entry"
+            fi
           fi
           printf 'dev_sha=%s\n' "$DEV_SHA" >> "$GITHUB_OUTPUT"
           printf 'fox_sha=%s\n' "$FOX_SHA" >> "$GITHUB_OUTPUT"
@@ -639,7 +656,7 @@ jobs:
   build-victory-darner:
     name: Build Darner
     needs: prepare
-    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true'
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true' && needs.prepare.outputs.darner_sha != ''
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -725,7 +742,7 @@ jobs:
       - build-victory-amd-package
       - build-victory-mandy
       - build-victory-darner
-    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.packages_only == 'true'
+    if: always() && needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.packages_only == 'true' && needs.build-victory-foxhound.result == 'success' && needs.build-victory-revictory.result == 'success' && needs.build-victory-amd-package.result == 'success' && needs.build-victory-mandy.result == 'success' && (needs.build-victory-darner.result == 'success' || needs.build-victory-darner.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -765,22 +782,31 @@ jobs:
           if [ -f previous/packages.json ]; then
             PREVIOUS_ARGS=(--previous previous/packages.json)
           fi
+          PACKAGE_ARGS=(
+            --package release/victory-foxhound.json=dist/vic-foxhound-runtime.zip
+            --package release/victory-revictory.json=dist/vic-revictory-runtime.zip
+            --package release/victory-victory-amd.json=dist/vic-victory-amd-runtime.zip
+            --package release/victory-mandy.json=dist/vic-mandy-runtime.zip
+            --source "foxhound=$FOX_SHA"
+            --source "revictory=$REV_SHA"
+            --source "victory-amd=$VAMD_SHA"
+            --source "mandy=$MANDY_SHA"
+          )
+          if [ -f dist/vic-darner-runtime.zip ]; then
+            PACKAGE_ARGS+=(
+              --package release/victory-darner.json=dist/vic-darner-runtime.zip
+              --source "darner=$DARNER_SHA"
+            )
+          else
+            echo "Darner source unavailable; preserving its previous catalogue entry"
+          fi
           python scripts/package_catalog.py \
             --version "$VERSION" \
             --tag "$TAG" \
             --channel dev \
             --fingerprint "$FINGERPRINT" \
             --output dist/packages.json \
-            --package release/victory-foxhound.json=dist/vic-foxhound-runtime.zip \
-            --package release/victory-revictory.json=dist/vic-revictory-runtime.zip \
-            --package release/victory-victory-amd.json=dist/vic-victory-amd-runtime.zip \
-            --package release/victory-mandy.json=dist/vic-mandy-runtime.zip \
-            --package release/victory-darner.json=dist/vic-darner-runtime.zip \
-            --source "foxhound=$FOX_SHA" \
-            --source "revictory=$REV_SHA" \
-            --source "victory-amd=$VAMD_SHA" \
-            --source "mandy=$MANDY_SHA" \
-            --source "darner=$DARNER_SHA" \
+            "${PACKAGE_ARGS[@]}" \
             "${PREVIOUS_ARGS[@]}"
           python -m json.tool dist/packages.json > /dev/null
 
