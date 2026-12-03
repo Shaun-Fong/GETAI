@@ -1,11 +1,11 @@
 {
   "id": "darner",
   "name": "Darner",
-  "owner": "tyr0nsur",
+  "owner": "TrustNo1",
   "repo": "Darner",
-  "source_commit": "71b72f81301f6d5c84ec172533e1fa79afd7d169",
+  "source_commit": "4db98e011d361da9ded0303a7beab6a1a47fc08f",
   "source_branch": "main",
-  "source_url": "https://github.com/tyr0nsur/Darner",
+  "source_url": "https://codefloe.com/TrustNo1/Darner",
   "platform": "windows-x86_64",
   "license": "GPL-3.0-or-later",
   "launch": {
@@ -545,8 +545,9 @@
       }
     ],
     "notes": [
-      "Darner (GitHub) runtime; play subcommand with bundled NVIDIA, AMD FidelityFX and Microsoft D3D12 files.",
+      "Darner (Codefloe, commit 4db98e0) runtime; play subcommand with bundled NVIDIA, AMD FidelityFX and Microsoft D3D12 files.",
       "The parameter groups mirror the original VIctory-NVIDIA launcher and have been checked against Darner play --help.",
+      "DARNER_NATIVE_SIZE under 1440 lines or taller than 16:9 is now ignored by Darner (2560x1440 is used); this build leaves the setting at its default.",
       "First start may translate shaders; cache defaults to %LOCALAPPDATA%\\Darner\\cache-pareto."
     ]
   },
