@@ -35,8 +35,10 @@ def sha256_file(path: Path) -> str:
 
 
 def asset_url(tag: str, asset_name: str) -> str:
-    if tag != "dev" and not tag.startswith("v"):
-        raise ValueError(f"release tag must be 'dev' or start with 'v': {tag!r}")
+    if tag not in {"dev", "stable"} and not tag.startswith(("v", "pkg-")):
+        raise ValueError(
+            f"release tag must be 'dev', 'stable', start with 'v' or 'pkg-': {tag!r}"
+        )
     return f"{RELEASE_PREFIX}/{tag}/{quote(asset_name)}"
 
 
