@@ -6,6 +6,7 @@ mod data;
 mod firewall;
 mod gamecheck;
 mod icon;
+mod local;
 mod logs;
 mod packages;
 mod saves;

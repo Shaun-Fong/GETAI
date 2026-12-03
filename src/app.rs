@@ -22,6 +22,7 @@ use egui::{
 use crate::data::{ActiveBuild, Branch, Settings};
 use crate::firewall;
 use crate::gamecheck::{self, CheckEvent, CheckMode, IntegrityReport};
+use crate::local;
 use crate::logs::{LogBook, LogLevel};
 use crate::packages::{self, Package};
 use crate::saves;
@@ -150,6 +151,30 @@ struct CacheNotice {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LocalTaskKind {
+    ImportSaves,
+    RemoveSaves,
+    ClearCache,
+}
+
+struct LocalTaskJob {
+    kind: LocalTaskKind,
+    label: String,
+    path: PathBuf,
+    progress: Arc<AtomicU8>,
+    rx: Receiver<Result<local::LocalSummary, String>>,
+}
+
+struct LocalCacheScanJob {
+    rx: Receiver<Vec<(PathBuf, Result<local::LocalSummary, String>)>>,
+}
+
+enum LocalUiAction {
+    ImportSave(local::LocalLocation),
+    RemoveSave(local::LocalLocation),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SaveJobKind {
     Import,
     Export,
@@ -239,6 +264,9 @@ pub struct VicApp {
     cache_clear: Option<CacheClearJob>,
     cache_notice: Option<CacheNotice>,
     save_job: Option<SaveJob>,
+    local_task: Option<LocalTaskJob>,
+    local_cache_scan: Option<LocalCacheScanJob>,
+    local_cache_usage: Option<Vec<(PathBuf, Result<local::LocalSummary, String>)>>,
     tools_notice: Option<ToolsNotice>,
     firewall_target: Option<PathBuf>,
     firewall_status: Option<firewall::Status>,
@@ -301,6 +329,9 @@ impl VicApp {
             cache_clear: None,
             cache_notice: None,
             save_job: None,
+            local_task: None,
+            local_cache_scan: None,
+            local_cache_usage: None,
             tools_notice: None,
             firewall_target: None,
             firewall_status: None,
@@ -497,6 +528,299 @@ impl VicApp {
         if self.save_job.is_some() {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
+    }
+
+    fn tick_local_task(&mut self, ctx: &egui::Context) {
+        let done = self
+            .local_task
+            .as_ref()
+            .and_then(|job| match job.rx.try_recv() {
+                Ok(result) => Some((job.kind, job.path.clone(), result)),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some((
+                    job.kind,
+                    job.path.clone(),
+                    Err("本地任务线程意外退出".to_owned()),
+                )),
+            });
+        if let Some((kind, path, result)) = done {
+            self.local_task = None;
+            if matches!(kind, LocalTaskKind::ClearCache) {
+                self.local_cache_scan = None;
+                self.local_cache_usage = None;
+            }
+            let (source, action) = match kind {
+                LocalTaskKind::ImportSaves => ("SAVES", "本地存档导入完成"),
+                LocalTaskKind::RemoveSaves => ("SAVES", "本地存档已移除"),
+                LocalTaskKind::ClearCache => ("CACHE", "本地缓存已清空"),
+            };
+            match result {
+                Ok(summary) => {
+                    self.logs.push(
+                        LogLevel::Success,
+                        source,
+                        format!(
+                            "{action}：{} · {} 个文件 · {}",
+                            path.display(),
+                            summary.files,
+                            storage::format_bytes(summary.bytes)
+                        ),
+                    );
+                    self.tools_notice = Some(ToolsNotice {
+                        ok: true,
+                        text: format!(
+                            "{action} · {} 个文件 · {}",
+                            summary.files,
+                            storage::format_bytes(summary.bytes)
+                        ),
+                    });
+                }
+                Err(error) => {
+                    self.logs.push(
+                        LogLevel::Error,
+                        source,
+                        format!("{action}失败：{} · {error}", path.display()),
+                    );
+                    self.tools_notice = Some(ToolsNotice {
+                        ok: false,
+                        text: error,
+                    });
+                }
+            }
+            ctx.request_repaint();
+        }
+        if self.local_task.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
+    fn start_local_cache_scan(&mut self, ctx: &egui::Context) {
+        if self.local_cache_scan.is_some() || self.local_task.is_some() {
+            return;
+        }
+        let locations: Vec<_> = local::cache_locations()
+            .into_iter()
+            .filter(local::LocalLocation::exists)
+            .collect();
+        if locations.is_empty() {
+            self.local_cache_usage = Some(Vec::new());
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let thread_ctx = ctx.clone();
+        let spawn = std::thread::Builder::new()
+            .name("vic-local-cache-usage".to_owned())
+            .spawn(move || {
+                let result = locations
+                    .into_iter()
+                    .map(|location| {
+                        let usage = local::cache_usage(&location.path);
+                        (location.path, usage)
+                    })
+                    .collect();
+                let _ = tx.send(result);
+                thread_ctx.request_repaint();
+            });
+        match spawn {
+            Ok(_) => {
+                self.local_cache_scan = Some(LocalCacheScanJob { rx });
+                self.local_cache_usage = None;
+            }
+            Err(error) => {
+                self.local_cache_usage = Some(Vec::new());
+                self.logs.push(
+                    LogLevel::Error,
+                    "CACHE",
+                    format!("无法统计本地缓存大小：{error}"),
+                );
+            }
+        }
+    }
+
+    fn tick_local_cache_scan(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.local_cache_scan else {
+            return;
+        };
+        match job.rx.try_recv() {
+            Ok(usage) => {
+                self.local_cache_scan = None;
+                self.local_cache_usage = Some(usage);
+                ctx.request_repaint();
+            }
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(150));
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.local_cache_scan = None;
+                self.local_cache_usage = Some(Vec::new());
+                self.logs.push(
+                    LogLevel::Error,
+                    "CACHE",
+                    "本地缓存大小统计线程意外退出".to_owned(),
+                );
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    fn background_busy(&self) -> bool {
+        self.local_task.is_some()
+            || self.save_job.is_some()
+            || self.cache_clear.is_some()
+            || !self.downloads.is_empty()
+            || matches!(
+                &self.update_state,
+                UpdateState::Downloading { .. } | UpdateState::Installing
+            )
+    }
+
+    fn task_progress(&self) -> Option<f32> {
+        if let Some(job) = &self.local_task {
+            return Some((job.progress.load(Ordering::Relaxed) as f32 / 100.0).clamp(0.04, 1.0));
+        }
+        if let Some(job) = self.downloads.first() {
+            return Some((job.progress.load(Ordering::Relaxed) as f32 / 100.0).clamp(0.04, 1.0));
+        }
+        if self.save_job.is_some() || self.cache_clear.is_some() {
+            return Some(0.35);
+        }
+        self.update_state.fill().map(|value| value.clamp(0.02, 1.0))
+    }
+
+    fn start_local_import(&mut self, ctx: &egui::Context, location: &local::LocalLocation) {
+        if self.background_busy() || self.running_game.is_some() {
+            return;
+        }
+        let data_root = self.save_data_root();
+        let source = location.path.clone();
+        let path = location.path.clone();
+        let label = format!("{} 本地存档", local_flavor_name(location.name));
+        let progress = Arc::new(AtomicU8::new(4));
+        let worker_progress = progress.clone();
+        let (tx, rx) = mpsc::channel();
+        let thread_ctx = ctx.clone();
+        let thread_source = source.clone();
+        let spawn = std::thread::Builder::new()
+            .name("vic-local-save-import".to_owned())
+            .spawn(move || {
+                let result = saves::import_dir_with_progress(&thread_source, &data_root, |value| {
+                    let percent = (value * 100.0).round().clamp(4.0, 99.0) as u8;
+                    worker_progress.store(percent, Ordering::Relaxed);
+                })
+                .map(|summary| local::LocalSummary {
+                    files: summary.files,
+                    bytes: summary.bytes,
+                });
+                worker_progress.store(100, Ordering::Relaxed);
+                let _ = tx.send(result);
+                thread_ctx.request_repaint();
+            });
+        if let Err(error) = spawn {
+            self.tools_notice = Some(ToolsNotice {
+                ok: false,
+                text: format!("无法启动本地存档导入：{error}"),
+            });
+            return;
+        }
+        self.tools_notice = None;
+        self.local_task = Some(LocalTaskJob {
+            kind: LocalTaskKind::ImportSaves,
+            label: label.clone(),
+            path,
+            progress,
+            rx,
+        });
+        self.logs.push(
+            LogLevel::Info,
+            "SAVES",
+            format!("开始导入{label}：{}", source.display()),
+        );
+        ctx.request_repaint();
+    }
+
+    fn start_local_remove(&mut self, ctx: &egui::Context, location: &local::LocalLocation) {
+        if self.background_busy() || self.running_game.is_some() {
+            return;
+        }
+        let path = location.path.clone();
+        let label = format!("{} 本地存档", local_flavor_name(location.name));
+        let progress = Arc::new(AtomicU8::new(24));
+        let worker_progress = progress.clone();
+        let (tx, rx) = mpsc::channel();
+        let thread_ctx = ctx.clone();
+        let thread_path = path.clone();
+        let spawn = std::thread::Builder::new()
+            .name("vic-local-save-remove".to_owned())
+            .spawn(move || {
+                let result = local::remove_saves(&thread_path);
+                worker_progress.store(100, Ordering::Relaxed);
+                let _ = tx.send(result);
+                thread_ctx.request_repaint();
+            });
+        if let Err(error) = spawn {
+            self.tools_notice = Some(ToolsNotice {
+                ok: false,
+                text: format!("无法启动本地存档移除：{error}"),
+            });
+            return;
+        }
+        self.tools_notice = None;
+        self.local_task = Some(LocalTaskJob {
+            kind: LocalTaskKind::RemoveSaves,
+            label: label.clone(),
+            path,
+            progress,
+            rx,
+        });
+        self.logs.push(
+            LogLevel::Info,
+            "SAVES",
+            format!("开始移除{label}：{}", location.path.display()),
+        );
+        ctx.request_repaint();
+    }
+
+    fn start_local_cache_clear(&mut self, ctx: &egui::Context, location: &local::LocalLocation) {
+        if self.background_busy() || self.running_game.is_some() {
+            return;
+        }
+        let working_dir = PathBuf::from(self.settings.working_dir.trim());
+        let path = location.path.clone();
+        let label = format!("{} 本地缓存", local_flavor_name(location.name));
+        let progress = Arc::new(AtomicU8::new(24));
+        let worker_progress = progress.clone();
+        let (tx, rx) = mpsc::channel();
+        let thread_ctx = ctx.clone();
+        let thread_path = path.clone();
+        let spawn = std::thread::Builder::new()
+            .name("vic-local-cache-clear".to_owned())
+            .spawn(move || {
+                let result = local::clear_cache(&thread_path, &working_dir);
+                worker_progress.store(100, Ordering::Relaxed);
+                let _ = tx.send(result);
+                thread_ctx.request_repaint();
+            });
+        if let Err(error) = spawn {
+            self.tools_notice = Some(ToolsNotice {
+                ok: false,
+                text: format!("无法启动本地缓存清空：{error}"),
+            });
+            return;
+        }
+        self.tools_notice = None;
+        self.local_task = Some(LocalTaskJob {
+            kind: LocalTaskKind::ClearCache,
+            label: label.clone(),
+            path,
+            progress,
+            rx,
+        });
+        self.logs.push(
+            LogLevel::Info,
+            "CACHE",
+            format!("开始清空{label}：{}", location.path.display()),
+        );
+        ctx.request_repaint();
     }
 
     fn active_launch_exe(&self) -> Option<PathBuf> {
@@ -953,22 +1277,16 @@ impl VicApp {
     }
 
     fn apply_catalogue(&mut self, packages: &[Package]) {
-        let old_selected = self
-            .branches
-            .get(self.selected)
-            .and_then(|branch| branch.builds.first())
-            .map(|build| build.package.id.clone());
+        let old_selected = self.branches.get(self.selected).map(Branch::key);
         let old_active = self.active.and_then(|active| {
-            let build = self.branches.get(active.branch)?.builds.get(active.build)?;
-            Some((build.package.id.clone(), build.package.version.clone()))
+            let branch = self.branches.get(active.branch)?;
+            let build = branch.builds.get(active.build)?;
+            Some((branch.key(), build.package.version.clone()))
         });
         let old_values: Vec<(String, BTreeMap<String, String>)> = self
             .branches
             .iter()
-            .filter_map(|branch| {
-                let build = branch.builds.first()?;
-                Some((build.package.id.clone(), branch.launch.values.clone()))
-            })
+            .map(|branch| (branch.key(), branch.launch.values.clone()))
             .collect();
 
         let visible_packages: Vec<Package> = packages
@@ -984,11 +1302,10 @@ impl VicApp {
         // Keep the user's parameter choices across the periodic catalogue
         // refresh. New parameters always start from their manifest defaults.
         for branch in &mut branches {
-            let Some(build) = branch.builds.first() else {
+            if branch.builds.is_empty() {
                 continue;
-            };
-            let Some((_, values)) = old_values.iter().find(|(id, _)| id == &build.package.id)
-            else {
+            }
+            let Some((_, values)) = old_values.iter().find(|(id, _)| id == &branch.key()) else {
                 continue;
             };
             for parameter in &branch.launch.manifest.parameters {
@@ -1007,13 +1324,7 @@ impl VicApp {
             self.active = None;
         } else {
             if let Some(id) = old_selected {
-                if let Some(index) = self.branches.iter().position(|branch| {
-                    branch
-                        .builds
-                        .first()
-                        .map(|build| build.package.id == id)
-                        .unwrap_or(false)
-                }) {
+                if let Some(index) = self.branches.iter().position(|branch| branch.key() == id) {
                     self.selected = index;
                 }
             }
@@ -1026,12 +1337,11 @@ impl VicApp {
                     .iter()
                     .enumerate()
                     .find_map(|(branch_index, branch)| {
+                        let key = branch.key();
                         branch
                             .builds
                             .iter()
-                            .position(|build| {
-                                build.package.id == id && build.package.version == version
-                            })
+                            .position(|build| key == id && build.package.version == version)
                             .map(|build_index| ActiveBuild {
                                 branch: branch_index,
                                 build: build_index,
@@ -1875,17 +2185,44 @@ impl VicApp {
                         Pos2::new(row_rect.left() + 42.0, row_rect.top()),
                         Pos2::new(name_max_x, row_rect.bottom()),
                     ));
-                    title_painter.text(
-                        Pos2::new(row_rect.left() + 42.0, row_rect.top() + 29.0),
-                        Align2::LEFT_CENTER,
-                        format!("{}/{}", branch.owner, branch.name),
-                        theme::strong(17.0),
-                        if is_selected || hovered {
-                            theme::text()
-                        } else {
-                            theme::text_soft()
-                        },
+                    let title_text = format!("{}/{}", branch.owner, branch.name);
+                    let title_color = if is_selected || hovered {
+                        theme::text()
+                    } else {
+                        theme::text_soft()
+                    };
+                    let title_galley =
+                        title_painter.layout_no_wrap(title_text, theme::strong(17.0), title_color);
+                    let title_pos = Pos2::new(
+                        row_rect.left() + 42.0,
+                        row_rect.top() + 29.0 - title_galley.size().y * 0.5,
                     );
+                    let title_rect = Rect::from_min_size(title_pos, title_galley.size());
+                    let title_link = ui.interact(
+                        title_rect,
+                        Id::new(("vic-branch-repository", index)),
+                        Sense::click(),
+                    );
+                    let painted_title_color = if title_link.hovered() {
+                        theme::accent()
+                    } else {
+                        title_color
+                    };
+                    title_painter.galley(title_pos, title_galley, painted_title_color);
+                    if title_link.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        title_painter.line_segment(
+                            [
+                                Pos2::new(title_rect.left(), title_rect.bottom() + 1.0),
+                                Pos2::new(title_rect.right(), title_rect.bottom() + 1.0),
+                            ],
+                            Stroke::new(1.0, theme::accent()),
+                        );
+                    }
+                    if title_link.clicked() {
+                        ui.ctx()
+                            .open_url(egui::OpenUrl::new_tab(branch.repository_url()));
+                    }
                     ui.painter().text(
                         Pos2::new(row_rect.left() + 42.0, row_rect.top() + 56.0),
                         Align2::LEFT_CENTER,
@@ -1914,7 +2251,7 @@ impl VicApp {
                     if hovered {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
-                    if response.clicked() {
+                    if response.clicked() && !title_link.clicked() {
                         selected_request = Some(index);
                     }
                 }
@@ -1976,13 +2313,52 @@ impl VicApp {
             theme::regular(13.0),
             theme::text_faint(),
         );
-        painter.text(
+        let name_rect = painter.text(
             Pos2::new(slash_rect.right() + 7.0, title_y),
             Align2::LEFT_CENTER,
             &branch.name,
             theme::strong(20.0),
             theme::text(),
         );
+        if branch.archived {
+            let archived_rect = Rect::from_min_size(
+                Pos2::new(name_rect.right() + 10.0, title_y - 10.0),
+                Vec2::new(48.0, 20.0),
+            );
+            widgets::pill(
+                ui.painter(),
+                archived_rect,
+                "已归档",
+                Color32::from_rgb(180, 160, 90),
+                Color32::from_rgb(40, 36, 24),
+                theme::strong(9.5),
+            );
+        }
+        let repository_rect = Rect::from_min_max(
+            Pos2::new(x, title_y - 20.0),
+            Pos2::new(name_rect.right() + 2.0, title_y + 20.0),
+        );
+        let repository_link = ui
+            .interact(
+                repository_rect,
+                Id::new(("vic-detail-repository", self.selected)),
+                Sense::click(),
+            )
+            .on_hover_text("打开仓库");
+        if repository_link.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            painter.line_segment(
+                [
+                    Pos2::new(x, title_y + 17.0),
+                    Pos2::new(name_rect.right(), title_y + 17.0),
+                ],
+                Stroke::new(1.0, theme::accent()),
+            );
+        }
+        if repository_link.clicked() {
+            ui.ctx()
+                .open_url(egui::OpenUrl::new_tab(branch.repository_url()));
+        }
 
         painter.circle_filled(Pos2::new(x + 3.0, rect.top() + 70.0), 2.6, branch.accent);
         let downloaded = branch
@@ -2323,13 +2699,46 @@ impl VicApp {
                         theme::strong(15.0),
                         text_color,
                     );
-                    ui.painter().text(
-                        Pos2::new(columns.name, row_rect.top() + 39.0),
-                        Align2::LEFT_CENTER,
-                        format!("#{}", build.commit),
+                    let commit_text = format!("#{}", build.commit);
+                    let commit_pos = Pos2::new(columns.name, row_rect.top() + 39.0);
+                    let commit_galley = ui.painter().layout_no_wrap(
+                        commit_text,
                         theme::mono(10.0),
                         theme::text_faint(),
                     );
+                    let commit_rect = Rect::from_min_size(
+                        Pos2::new(commit_pos.x, commit_pos.y - commit_galley.size().y * 0.5),
+                        commit_galley.size(),
+                    );
+                    if let Some(url) = build.commit_url() {
+                        let commit_link = ui.interact(
+                            commit_rect,
+                            Id::new(("vic-build-commit", selected, index)),
+                            Sense::click(),
+                        );
+                        let color = if commit_link.hovered() {
+                            theme::accent()
+                        } else {
+                            theme::text_faint()
+                        };
+                        ui.painter().galley(commit_rect.min, commit_galley, color);
+                        if commit_link.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            ui.painter().line_segment(
+                                [
+                                    Pos2::new(commit_rect.left(), commit_rect.bottom() + 1.0),
+                                    Pos2::new(commit_rect.right(), commit_rect.bottom() + 1.0),
+                                ],
+                                Stroke::new(1.0, theme::accent()),
+                            );
+                        }
+                        if commit_link.clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                        }
+                    } else {
+                        ui.painter()
+                            .galley(commit_rect.min, commit_galley, theme::text_faint());
+                    }
 
                     ui.painter().text(
                         Pos2::new(columns.date, row_rect.top() + 21.0),
@@ -3366,6 +3775,32 @@ impl VicApp {
         if rect.height() < 220.0 {
             return;
         }
+        let mut body_ui = ui.new_child(
+            UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        egui::ScrollArea::vertical()
+            .id_salt("vic-cache-scroll")
+            .auto_shrink([false, false])
+            .show(&mut body_ui, |ui| {
+                ui.set_width(rect.width());
+                let (canvas, _) =
+                    ui.allocate_exact_size(Vec2::new(rect.width(), 760.0), Sense::hover());
+                self.cache_canvas(ui, canvas);
+            });
+    }
+
+    fn cache_canvas(&mut self, ui: &mut Ui, rect: Rect) {
+        if rect.height() < 220.0 {
+            return;
+        }
+        if self.local_cache_usage.is_none()
+            && self.local_cache_scan.is_none()
+            && self.local_task.is_none()
+        {
+            self.start_local_cache_scan(ui.ctx());
+        }
         let Some(branch) = self.branches.get(self.selected) else {
             return;
         };
@@ -3694,6 +4129,184 @@ impl VicApp {
                 theme::text_muted(),
             );
         }
+
+        self.local_cache_section(ui, rect, rect.top() + 336.0);
+    }
+
+    fn local_cache_section(&mut self, ui: &mut Ui, rect: Rect, mut y: f32) {
+        let painter = ui.painter().with_clip_rect(rect);
+        painter.text(
+            Pos2::new(rect.left(), y),
+            Align2::LEFT_CENTER,
+            "本地缓存目录",
+            theme::strong(9.5),
+            theme::text_soft(),
+        );
+        painter.line_segment(
+            [Pos2::new(rect.left() + 78.0, y), Pos2::new(rect.right(), y)],
+            Stroke::new(1.0, theme::border_soft()),
+        );
+        painter.text(
+            Pos2::new(rect.left(), y + 19.0),
+            Align2::LEFT_CENTER,
+            "各分支本地缓存的实际磁盘占用；清空只影响该目录，不会删除存档。",
+            theme::regular(8.5),
+            theme::text_faint(),
+        );
+        let refresh_rect = Rect::from_min_size(
+            Pos2::new(rect.right() - 58.0, y - 11.0),
+            Vec2::new(58.0, 23.0),
+        );
+        if quiet_button(ui, refresh_rect, Id::new("vic-local-cache-refresh"), "刷新").clicked() {
+            self.local_cache_scan = None;
+            self.local_cache_usage = None;
+            self.start_local_cache_scan(ui.ctx());
+        }
+        y += 35.0;
+
+        let locations: Vec<_> = local::cache_locations()
+            .into_iter()
+            .filter(local::LocalLocation::exists)
+            .collect();
+        if locations.is_empty() {
+            painter.text(
+                Pos2::new(rect.left() + 12.0, y + 18.0),
+                Align2::LEFT_CENTER,
+                "未检测到本地缓存目录",
+                theme::regular(8.5),
+                theme::text_muted(),
+            );
+            return;
+        }
+
+        let clearing = self
+            .local_task
+            .as_ref()
+            .filter(|job| job.kind == LocalTaskKind::ClearCache)
+            .map(|job| job.path.clone());
+        for location in locations {
+            let row = Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), 52.0));
+            painter.rect_filled(row, 5.0, theme::tint(theme::surface(), 190));
+            painter.rect_stroke(
+                row,
+                5.0,
+                Stroke::new(1.0, theme::border_soft()),
+                StrokeKind::Inside,
+            );
+            painter.circle_filled(
+                Pos2::new(row.left() + 16.0, row.center().y),
+                2.6,
+                local_flavor_color(location.name),
+            );
+            painter.text(
+                Pos2::new(row.left() + 26.0, row.center().y - 10.0),
+                Align2::LEFT_CENTER,
+                local_flavor_name(location.name),
+                theme::strong(9.5),
+                theme::text_soft(),
+            );
+            let path_clip = Rect::from_min_max(
+                Pos2::new(row.left() + 26.0, row.center().y + 1.0),
+                Pos2::new(row.right() - 230.0, row.bottom()),
+            );
+            painter.with_clip_rect(path_clip).text(
+                Pos2::new(row.left() + 26.0, row.center().y + 10.0),
+                Align2::LEFT_CENTER,
+                location.path.to_string_lossy(),
+                theme::mono(7.5),
+                theme::text_faint(),
+            );
+
+            let usage = self.local_cache_usage.as_ref().and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|(path, _)| path == &location.path)
+                    .map(|(_, usage)| usage)
+            });
+            let (size_text, size_color) = match usage {
+                Some(Ok(summary)) => (
+                    format!(
+                        "{}  ·  {} 个文件",
+                        storage::format_bytes(summary.bytes),
+                        summary.files
+                    ),
+                    theme::text_soft(),
+                ),
+                Some(Err(_)) => ("统计失败".to_owned(), theme::accent()),
+                None if self.local_cache_scan.is_some() => {
+                    ("正在统计…".to_owned(), theme::text_muted())
+                }
+                None => ("—".to_owned(), theme::text_faint()),
+            };
+            painter.text(
+                Pos2::new(row.right() - 92.0, row.center().y - 8.0),
+                Align2::RIGHT_CENTER,
+                size_text,
+                theme::mono(8.0),
+                size_color,
+            );
+            painter.text(
+                Pos2::new(row.right() - 92.0, row.center().y + 9.0),
+                Align2::RIGHT_CENTER,
+                "磁盘占用",
+                theme::regular(7.0),
+                theme::text_faint(),
+            );
+
+            let clear_rect = Rect::from_min_size(
+                Pos2::new(row.right() - 12.0 - 66.0, row.center().y - 13.0),
+                Vec2::new(66.0, 26.0),
+            );
+            let clearing_this = clearing.as_ref().is_some_and(|path| path == &location.path);
+            let enabled = self.local_task.is_none() && self.running_game.is_none();
+            let clear = widgets::table_action(
+                ui,
+                clear_rect,
+                Id::new(("vic-local-cache-clear", location.id)),
+                ActionVariant::Remove,
+                enabled,
+                if clearing_this { "清空中" } else { "清空" },
+            );
+            if clear.clicked() {
+                let answer = rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Warning)
+                    .set_title("清空本地缓存")
+                    .set_description(format!(
+                        "将清空以下本地缓存目录：\n\n{}\n\n缓存可以重新生成，此操作不会影响存档。",
+                        location.path.display()
+                    ))
+                    .set_buttons(rfd::MessageButtons::OkCancel)
+                    .show();
+                if answer == rfd::MessageDialogResult::Ok {
+                    self.local_cache_usage = None;
+                    self.start_local_cache_clear(ui.ctx(), &location);
+                }
+            }
+            y += 58.0;
+        }
+
+        if let Some(notice) = &self.tools_notice {
+            ui.painter().circle_filled(
+                Pos2::new(rect.left() + 3.0, y + 4.0),
+                2.2,
+                if notice.ok {
+                    theme::success()
+                } else {
+                    theme::accent()
+                },
+            );
+            ui.painter().text(
+                Pos2::new(rect.left() + 12.0, y + 4.0),
+                Align2::LEFT_CENTER,
+                &notice.text,
+                theme::regular(8.5),
+                if notice.ok {
+                    theme::success()
+                } else {
+                    theme::accent()
+                },
+            );
+        }
     }
 
     fn tools_tab(&mut self, ui: &mut Ui, rect: Rect) {
@@ -3711,14 +4324,44 @@ impl VicApp {
         painter.text(
             Pos2::new(rect.left(), rect.top() + 43.0),
             Align2::LEFT_CENTER,
-            "共享存档的导入与导出",
+            "共享存档与本地存档管理",
             theme::regular(9.0),
             theme::text_muted(),
         );
 
-        let section_y = rect.top() + 80.0;
+        let body_rect = Rect::from_min_max(
+            Pos2::new(rect.left(), rect.top() + 68.0),
+            Pos2::new(rect.right(), rect.bottom()),
+        );
+        if body_rect.height() <= 16.0 {
+            return;
+        }
+        let mut body_ui = ui.new_child(
+            UiBuilder::new()
+                .max_rect(body_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        egui::ScrollArea::vertical()
+            .id_salt("vic-tools-scroll")
+            .auto_shrink([false, false])
+            .show(&mut body_ui, |ui| {
+                ui.set_width(body_rect.width());
+                let (canvas, _) =
+                    ui.allocate_exact_size(Vec2::new(body_rect.width(), 460.0), Sense::hover());
+                self.tools_canvas(ui, canvas);
+            });
+    }
+
+    fn tools_canvas(&mut self, ui: &mut Ui, canvas: Rect) {
+        let clip = canvas.intersect(ui.clip_rect());
+        let painter = ui.painter().with_clip_rect(clip);
+        let working_dir = PathBuf::from(self.settings.working_dir.trim());
+        let data_root = storage::data_dir(&working_dir);
+        let saves_path = saves::saves_dir(&data_root);
+
+        let section_y = canvas.top() + 10.0;
         painter.text(
-            Pos2::new(rect.left(), section_y),
+            Pos2::new(canvas.left(), section_y),
             Align2::LEFT_CENTER,
             "存档",
             theme::strong(9.5),
@@ -3726,17 +4369,15 @@ impl VicApp {
         );
         painter.line_segment(
             [
-                Pos2::new(rect.left() + 30.0, section_y),
-                Pos2::new(rect.right(), section_y),
+                Pos2::new(canvas.left() + 30.0, section_y),
+                Pos2::new(canvas.right(), section_y),
             ],
             Stroke::new(1.0, theme::border_soft()),
         );
 
-        let working_dir = PathBuf::from(self.settings.working_dir.trim());
-        let data_root = storage::data_dir(&working_dir);
-        let saves_path = saves::saves_dir(&data_root);
         let job_running = self.save_job.is_some();
         let game_running = self.running_game.is_some();
+        let local_running = self.local_task.is_some();
         let importing = matches!(
             self.save_job.as_ref().map(|job| job.kind),
             Some(SaveJobKind::Import)
@@ -3745,11 +4386,11 @@ impl VicApp {
             self.save_job.as_ref().map(|job| job.kind),
             Some(SaveJobKind::Export)
         );
-        let busy = job_running || game_running;
+        let busy = job_running || game_running || local_running;
 
         let card = Rect::from_min_size(
-            Pos2::new(rect.left(), rect.top() + 96.0),
-            Vec2::new(rect.width(), 156.0),
+            Pos2::new(canvas.left(), section_y + 18.0),
+            Vec2::new(canvas.width(), 156.0),
         );
         painter.rect_stroke(
             card,
@@ -3841,6 +4482,14 @@ impl VicApp {
                 theme::regular(8.5),
                 theme::text_muted(),
             );
+        } else if local_running {
+            painter.text(
+                Pos2::new(card.left() + 18.0, status_y),
+                Align2::LEFT_CENTER,
+                "本地任务进行中，共享存档操作暂时不可用",
+                theme::regular(8.5),
+                theme::text_muted(),
+            );
         } else if let Some(notice) = &self.tools_notice {
             painter.circle_filled(
                 Pos2::new(card.left() + 21.0, status_y),
@@ -3915,6 +4564,233 @@ impl VicApp {
                 self.start_save_export(ui.ctx(), destination);
             }
         }
+
+        let mut local_action = None;
+        let mut y = card.bottom() + 28.0;
+        let save_locations = local::save_locations();
+        y = self.paint_save_locations(ui, canvas, y, &save_locations, busy, &mut local_action);
+
+        if let Some(task) = &self.local_task {
+            ui.painter().text(
+                Pos2::new(canvas.left(), y),
+                Align2::LEFT_CENTER,
+                format!("正在处理 {}…", task.label),
+                theme::regular(8.5),
+                theme::accent(),
+            );
+        } else if let Some(notice) = &self.tools_notice {
+            ui.painter().circle_filled(
+                Pos2::new(canvas.left() + 3.0, y),
+                2.2,
+                if notice.ok {
+                    theme::success()
+                } else {
+                    theme::accent()
+                },
+            );
+            ui.painter().text(
+                Pos2::new(canvas.left() + 13.0, y),
+                Align2::LEFT_CENTER,
+                &notice.text,
+                theme::regular(8.5),
+                if notice.ok {
+                    theme::success()
+                } else {
+                    theme::accent()
+                },
+            );
+        }
+
+        // The confirmations are intentionally last: painter borrows have ended
+        // and a modal can safely block this frame.
+        if let Some(action) = local_action {
+            if !busy {
+                match action {
+                    LocalUiAction::ImportSave(location) => {
+                        let answer = rfd::MessageDialog::new()
+                            .set_level(rfd::MessageLevel::Warning)
+                            .set_title("导入本地存档")
+                            .set_description(format!(
+                                "将从以下本地存档导入：\n\n{}\n\n导入会覆盖当前共享存档：\n{}\n\n现有 7952987A/saves 会被替换，此操作不可撤销。",
+                                location.path.display(),
+                                saves_path.display()
+                            ))
+                            .set_buttons(rfd::MessageButtons::OkCancel)
+                            .show();
+                        if answer == rfd::MessageDialogResult::Ok {
+                            self.start_local_import(ui.ctx(), &location);
+                        }
+                    }
+                    LocalUiAction::RemoveSave(location) => {
+                        let answer = rfd::MessageDialog::new()
+                            .set_level(rfd::MessageLevel::Warning)
+                            .set_title("移除本地存档")
+                            .set_description(format!(
+                                "将永久删除以下本地存档目录：\n\n{}\n\n此操作不会影响共享存档，但不可撤销。",
+                                location.path.display()
+                            ))
+                            .set_buttons(rfd::MessageButtons::OkCancel)
+                            .show();
+                        if answer == rfd::MessageDialogResult::Ok {
+                            self.start_local_remove(ui.ctx(), &location);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn paint_save_locations(
+        &mut self,
+        ui: &mut Ui,
+        canvas: Rect,
+        mut y: f32,
+        locations: &[local::LocalLocation],
+        busy: bool,
+        action: &mut Option<LocalUiAction>,
+    ) -> f32 {
+        let painter = ui
+            .painter()
+            .with_clip_rect(canvas.intersect(ui.clip_rect()));
+        painter.text(
+            Pos2::new(canvas.left(), y),
+            Align2::LEFT_CENTER,
+            "本地存档",
+            theme::strong(9.5),
+            theme::text_soft(),
+        );
+        painter.line_segment(
+            [
+                Pos2::new(canvas.left() + 48.0, y),
+                Pos2::new(canvas.right(), y),
+            ],
+            Stroke::new(1.0, theme::border_soft()),
+        );
+        painter.text(
+            Pos2::new(canvas.left(), y + 19.0),
+            Align2::LEFT_CENTER,
+            "只扫描下列固定目录，仅显示当前存在的存档。",
+            theme::regular(8.5),
+            theme::text_faint(),
+        );
+        y += 34.0;
+
+        let existing: Vec<_> = locations
+            .iter()
+            .filter(|location| location.exists())
+            .cloned()
+            .collect();
+        let shared_saves = saves::saves_dir(&storage::data_dir(Path::new(
+            self.settings.working_dir.trim(),
+        )));
+        if existing.is_empty() {
+            let empty =
+                Rect::from_min_size(Pos2::new(canvas.left(), y), Vec2::new(canvas.width(), 44.0));
+            painter.rect_filled(empty, 5.0, theme::tint(theme::surface(), 150));
+            painter.text(
+                empty.center() + Vec2::new(0.0, -6.0),
+                Align2::CENTER_CENTER,
+                "未检测到本地存档",
+                theme::regular(8.5),
+                theme::text_muted(),
+            );
+            painter.text(
+                empty.center() + Vec2::new(0.0, 10.0),
+                Align2::CENTER_CENTER,
+                "启动对应分支并保存一次后，这里会自动出现",
+                theme::regular(8.0),
+                theme::text_faint(),
+            );
+            return y + 58.0;
+        }
+
+        for location in existing {
+            let row =
+                Rect::from_min_size(Pos2::new(canvas.left(), y), Vec2::new(canvas.width(), 44.0));
+            painter.rect_filled(row, 5.0, theme::tint(theme::surface(), 190));
+            painter.rect_stroke(
+                row,
+                5.0,
+                Stroke::new(1.0, theme::border_soft()),
+                StrokeKind::Inside,
+            );
+            let flavor = local_flavor_name(location.name);
+            painter.circle_filled(
+                Pos2::new(row.left() + 16.0, row.center().y),
+                2.6,
+                local_flavor_color(location.name),
+            );
+            painter.text(
+                Pos2::new(row.left() + 26.0, row.center().y - 8.0),
+                Align2::LEFT_CENTER,
+                flavor,
+                theme::strong(9.5),
+                theme::text_soft(),
+            );
+            let path_clip = Rect::from_min_max(
+                Pos2::new(row.left() + 26.0, row.center().y),
+                Pos2::new(row.right() - 142.0, row.bottom()),
+            );
+            painter.with_clip_rect(path_clip).text(
+                Pos2::new(row.left() + 26.0, row.center().y + 9.0),
+                Align2::LEFT_CENTER,
+                location.path.to_string_lossy(),
+                theme::mono(7.5),
+                theme::text_faint(),
+            );
+            if let Some(modified) = location.modified() {
+                painter.text(
+                    Pos2::new(row.right() - 138.0, row.center().y - 8.0),
+                    Align2::RIGHT_CENTER,
+                    format_cache_time(modified),
+                    theme::regular(7.5),
+                    theme::text_faint(),
+                );
+            }
+            let shared = local::same_path(&location.path, &shared_saves);
+            if shared {
+                painter.text(
+                    Pos2::new(row.right() - 12.0, row.center().y),
+                    Align2::RIGHT_CENTER,
+                    "当前共享",
+                    theme::regular(8.0),
+                    theme::text_faint(),
+                );
+            } else {
+                let remove_rect = Rect::from_min_size(
+                    Pos2::new(row.right() - 12.0 - 56.0, row.center().y - 13.0),
+                    Vec2::new(56.0, 26.0),
+                );
+                let import_rect = Rect::from_min_size(
+                    Pos2::new(remove_rect.left() - 8.0 - 56.0, remove_rect.top()),
+                    Vec2::new(56.0, 26.0),
+                );
+                let import = widgets::table_action(
+                    ui,
+                    import_rect,
+                    Id::new(("vic-local-save-import", location.id)),
+                    ActionVariant::Download,
+                    !busy,
+                    "导入",
+                );
+                let remove = widgets::table_action(
+                    ui,
+                    remove_rect,
+                    Id::new(("vic-local-save-remove", location.id)),
+                    ActionVariant::Remove,
+                    !busy,
+                    "移除",
+                );
+                if import.clicked() {
+                    *action = Some(LocalUiAction::ImportSave(location.clone()));
+                }
+                if remove.clicked() {
+                    *action = Some(LocalUiAction::RemoveSave(location.clone()));
+                }
+            }
+            y += 48.0;
+        }
+        y + 14.0
     }
 
     fn logs_tab(&mut self, ui: &mut Ui, rect: Rect) {
@@ -4371,6 +5247,25 @@ impl VicApp {
                 theme::strong(14.0),
                 theme::text(),
             );
+            let footer_repository = ui.interact(
+                name_rect.expand2(Vec2::new(2.0, 3.0)),
+                Id::new("vic-footer-repository"),
+                Sense::click(),
+            );
+            if footer_repository.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                text_painter.line_segment(
+                    [
+                        Pos2::new(name_rect.left(), name_rect.bottom() + 1.0),
+                        Pos2::new(name_rect.right(), name_rect.bottom() + 1.0),
+                    ],
+                    Stroke::new(1.0, theme::accent()),
+                );
+            }
+            if footer_repository.clicked() {
+                ui.ctx()
+                    .open_url(egui::OpenUrl::new_tab(branch.repository_url()));
+            }
 
             let version_font = theme::strong(9.0);
             let version_galley = text_painter.layout_no_wrap(
@@ -4450,7 +5345,9 @@ impl VicApp {
         let game_running = self.running_game.is_some();
         let firewall_ok = self.firewall_launch_ok();
         let firewall_gate = self.firewall_needs_attention();
-        let launch_enabled = integrity_ok && active_ok && game_ok && !game_running && firewall_ok;
+        let task_busy = self.background_busy();
+        let launch_enabled =
+            integrity_ok && active_ok && game_ok && !game_running && firewall_ok && !task_busy;
         let icon_time = ui.ctx().input(|input| input.time) as f32;
 
         if firewall_gate {
@@ -4511,6 +5408,22 @@ impl VicApp {
             widgets::launch_button(ui, launch_rect, launch_enabled, launch_running.as_deref());
         if launch.clicked() {
             self.launch_active(&ui.ctx().clone());
+        }
+
+        if let Some(progress) = self.task_progress() {
+            let bar = Rect::from_min_max(
+                Pos2::new(rect.left(), (rect.bottom() - 5.0).max(rect.top())),
+                rect.max,
+            );
+            painter.rect_filled(bar, 0.0, theme::surface());
+            let fill = Rect::from_min_size(
+                bar.min,
+                Vec2::new(
+                    (bar.width() * progress.clamp(0.0, 1.0)).max(2.0),
+                    bar.height(),
+                ),
+            );
+            painter.rect_filled(fill, 0.0, theme::accent());
         }
     }
 
@@ -4582,6 +5495,15 @@ impl VicApp {
 
     fn launch_active(&mut self, ctx: &egui::Context) {
         if self.running_game.is_some() {
+            return;
+        }
+        if self.background_busy() {
+            self.logs.push(
+                LogLevel::Warn,
+                "LAUNCH",
+                "有任务正在进行，请等待进度完成后再启动",
+            );
+            ctx.request_repaint();
             return;
         }
         let Some(active) = self.active else {
@@ -4883,6 +5805,8 @@ impl eframe::App for VicApp {
         self.tick_downloads(&ctx);
         self.tick_cache(&ctx);
         self.tick_saves(&ctx);
+        self.tick_local_task(&ctx);
+        self.tick_local_cache_scan(&ctx);
         self.tick_update(&ctx);
         self.tick_catalog_refresh(&ctx);
         self.tick_integrity(&ctx);
@@ -5117,6 +6041,24 @@ fn quiet_button(ui: &mut Ui, rect: Rect, id: Id, label: &str) -> egui::Response 
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     response
+}
+
+fn local_flavor_name(flavor: &str) -> &'static str {
+    match flavor {
+        "victory" => "Victory",
+        "leonida" => "Leonida",
+        "darner" => "Darner",
+        _ => "Victory",
+    }
+}
+
+fn local_flavor_color(flavor: &str) -> Color32 {
+    match flavor {
+        "victory" => theme::accent(),
+        "leonida" => Color32::from_rgb(0x6A, 0xA8, 0xFF),
+        "darner" => Color32::from_rgb(0xE0, 0xA4, 0x4C),
+        _ => theme::text_muted(),
+    }
 }
 
 fn format_cache_time(time: SystemTime) -> String {

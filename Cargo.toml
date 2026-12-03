@@ -13,6 +13,7 @@ eframe = { version = "0.37.0", default-features = false, features = [
     "accesskit",
     "clipboard",
     "default_fonts",
+    "links",
     "system_fonts",
     "wayland",
     "wgpu",
