@@ -47,8 +47,11 @@ def main() -> int:
             raise SystemExit(f"invalid --source {item!r}")
         sources[package_id] = commit
 
+    # Review trust follows a package branch, not an individual build. Once a
+    # fork has been approved, its scheduled updates remain visible; a brand-new
+    # branch still starts unreviewed.
     reviewed = {
-        (entry.get("id"), entry.get("source_commit")): bool(entry.get("reviewed"))
+        entry.get("id"): bool(entry.get("reviewed"))
         for entry in previous
         if isinstance(entry, dict)
     }
@@ -65,9 +68,9 @@ def main() -> int:
             asset_path=archive,
             source_commit=sources.get(package_id),
         )
-        # A package is only visible in Vic after a reviewer approves this exact
-        # fork commit. Updating it creates a new unreviewed entry.
-        entry["reviewed"] = reviewed.get((entry["id"], entry["source_commit"]), False)
+        # New builds of an already-reviewed branch stay visible. A new branch
+        # remains hidden until a reviewer approves its first build.
+        entry["reviewed"] = reviewed.get(entry["id"], False)
         additions.append(entry)
 
     packages = merge_packages(previous, additions)
