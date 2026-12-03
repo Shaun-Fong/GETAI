@@ -1,7 +1,7 @@
 //! Visual language for Vic: colors, typography and shared measurements.
 
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
     Arc,
 };
 
@@ -147,6 +147,22 @@ color_accessors!(
 /// The whole launcher is designed at 1180×780 points, then displayed at 80%.
 pub const UI_SCALE: f32 = 0.8;
 
+static FONT_SCALE_MILLI: AtomicU32 = AtomicU32::new(1200);
+
+/// Sets the user-adjustable font multiplier used by all typography helpers.
+pub fn set_font_scale(scale: f32) {
+    let value = (scale.clamp(0.85, 1.35) * 1000.0).round() as u32;
+    FONT_SCALE_MILLI.store(value, Ordering::Relaxed);
+}
+
+pub fn font_scale() -> f32 {
+    FONT_SCALE_MILLI.load(Ordering::Relaxed) as f32 / 1000.0
+}
+
+fn scaled(size: f32) -> f32 {
+    size * font_scale()
+}
+
 pub const HEADER_H: f32 = 104.0;
 pub const SIDEBAR_W: f32 = 350.0;
 pub const LAUNCH_H: f32 = 100.0;
@@ -156,15 +172,15 @@ pub const DETAIL_HEADER_H: f32 = 174.0;
 const STRONG_FAMILY: &str = "Vic Strong";
 
 pub fn regular(size: f32) -> FontId {
-    FontId::proportional(size)
+    FontId::proportional(scaled(size))
 }
 
 pub fn strong(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(STRONG_FAMILY.into()))
+    FontId::new(scaled(size), FontFamily::Name(STRONG_FAMILY.into()))
 }
 
 pub fn mono(size: f32) -> FontId {
-    FontId::monospace(size)
+    FontId::monospace(scaled(size))
 }
 
 pub fn install(ctx: &egui::Context) {

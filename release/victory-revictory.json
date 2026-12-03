@@ -1,0 +1,25 @@
+{
+  "id": "revictory",
+  "name": "ReVIctory",
+  "owner": "ReTerryDavis",
+  "repo": "ReVIctory",
+  "source_commit": "925ac0a32f6a05c31373a2843bc555f57afba4f7",
+  "source_branch": "main",
+  "source_url": "https://github.com/ReTerryDavis/ReVIctory",
+  "platform": "windows-x86_64",
+  "license": "GPL-3.0-or-later",
+  "launch": {
+    "executable": "vic-revictory-victory.exe",
+    "game": {
+      "label": "GTA VI",
+      "file_name": "game_scarlett_master.exe"
+    },
+    "base_args": ["run", "--execute"],
+    "parameters": [],
+    "notes": [
+      "AMD RDNA4 optimized fork.",
+      "Bundled D3D12 and FidelityFX runtime files."
+    ]
+  },
+  "tags": ["Win10", "Win11", "A\u5361"]
+}

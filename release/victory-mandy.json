@@ -1,0 +1,323 @@
+{
+  "id": "mandy",
+  "name": "Mandy",
+  "owner": "ProjectLeonida",
+  "repo": "mandy",
+  "source_commit": "2172c1502c6c0bc0b57ba0065233852fb525f9a5",
+  "source_branch": "main",
+  "source_url": "https://github.com/ProjectLeonida/mandy",
+  "platform": "windows-x86_64",
+  "license": "GPL-3.0-or-later",
+  "launch": {
+    "executable": "vic-mandy-leonida.exe",
+    "game": {
+      "label": "GTA VI",
+      "file_name": "game_scarlett_master.exe"
+    },
+    "base_args": [
+      "run",
+      "--execute"
+    ],
+    "parameters": [
+      {
+        "id": "display_mode",
+        "label": "显示分辨率",
+        "group": "显示",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "select",
+          "default": "2560x1440",
+          "choices": [
+            {
+              "label": "1920 × 1080",
+              "value": "1920x1080"
+            },
+            {
+              "label": "2560 × 1440",
+              "value": "2560x1440"
+            },
+            {
+              "label": "3440x1440",
+              "value": "3440x1440"
+            },
+            {
+              "label": "3840 × 2160",
+              "value": "3840x2160"
+            },
+            {
+              "label": "5120x1440",
+              "value": "5120x1440"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env",
+          "name": "LEONIDA_DISPLAY_MODE"
+        }
+      },
+      {
+        "id": "aspect",
+        "label": "窗口比例",
+        "group": "显示",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "select",
+          "default": "",
+          "choices": [
+            {
+              "label": "",
+              "value": ""
+            },
+            {
+              "label": "21:9",
+              "value": "21:9"
+            },
+            {
+              "label": "32:9",
+              "value": "32:9"
+            },
+            {
+              "label": "43:18",
+              "value": "43:18"
+            },
+            {
+              "label": "自动",
+              "value": "auto"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env_map",
+          "values": {
+            "": {},
+            "21:9": {
+              "LEONIDA_ASPECT": "21:9"
+            },
+            "32:9": {
+              "LEONIDA_ASPECT": "32:9"
+            },
+            "43:18": {
+              "LEONIDA_ASPECT": "43:18"
+            },
+            "auto": {
+              "LEONIDA_ASPECT": "auto"
+            }
+          }
+        }
+      },
+      {
+        "id": "present_scale",
+        "label": "画面缩放",
+        "group": "显示",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "select",
+          "default": "",
+          "choices": [
+            {
+              "label": "",
+              "value": ""
+            },
+            {
+              "label": "适应",
+              "value": "fit"
+            },
+            {
+              "label": "拉伸",
+              "value": "stretch"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env_map",
+          "values": {
+            "": {},
+            "fit": {
+              "LEONIDA_PRESENT_SCALE": "fit"
+            },
+            "stretch": {
+              "LEONIDA_PRESENT_SCALE": "stretch"
+            }
+          }
+        }
+      },
+      {
+        "id": "upscaler",
+        "label": "超分模式",
+        "group": "画面与帧生成",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "select",
+          "default": "dlss",
+          "choices": [
+            {
+              "label": "DLSS",
+              "value": "dlss"
+            },
+            {
+              "label": "拉伸",
+              "value": "stretch"
+            },
+            {
+              "label": "",
+              "value": ""
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env_map",
+          "values": {
+            "dlss": {
+              "LEONIDA_UPSCALE": "dlss"
+            },
+            "stretch": {
+              "LEONIDA_UPSCALE": "stretch"
+            },
+            "": {}
+          }
+        }
+      },
+      {
+        "id": "dlss_quality",
+        "label": "DLSS 质量",
+        "group": "画面与帧生成",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "select",
+          "default": "2",
+          "choices": [
+            {
+              "label": "关闭",
+              "value": "0"
+            },
+            {
+              "label": "开启 / 1 帧",
+              "value": "1"
+            },
+            {
+              "label": "2 帧",
+              "value": "2"
+            },
+            {
+              "label": "3 帧",
+              "value": "3"
+            },
+            {
+              "label": "5",
+              "value": "5"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env",
+          "name": "LEONIDA_DLSS_QUALITY"
+        }
+      },
+      {
+        "id": "frame_gen",
+        "label": "DLSS 帧生成",
+        "group": "画面与帧生成",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "select",
+          "default": "off",
+          "choices": [
+            {
+              "label": "关闭",
+              "value": "off"
+            },
+            {
+              "label": "2 帧",
+              "value": "2"
+            },
+            {
+              "label": "3 帧",
+              "value": "3"
+            },
+            {
+              "label": "4 帧",
+              "value": "4"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "env_map",
+          "values": {
+            "off": {},
+            "2": {
+              "LEONIDA_FRAME_GEN": "2"
+            },
+            "3": {
+              "LEONIDA_FRAME_GEN": "3"
+            },
+            "4": {
+              "LEONIDA_FRAME_GEN": "4"
+            }
+          }
+        }
+      },
+      {
+        "id": "fsr_frame_gen",
+        "label": "FSR 3 帧生成",
+        "group": "画面与帧生成",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "toggle",
+          "default": false
+        },
+        "apply": {
+          "kind": "env",
+          "name": "LEONIDA_FSR_FRAMEGEN"
+        }
+      },
+      {
+        "id": "keyboard_pad",
+        "label": "键盘映射档位",
+        "group": "输入",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "toggle",
+          "default": true
+        },
+        "apply": {
+          "kind": "env",
+          "name": "LEONIDA_KEYBOARD_PAD"
+        }
+      },
+      {
+        "id": "skip_int3",
+        "label": "跳过 INT3",
+        "group": "输入",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "toggle",
+          "default": true
+        },
+        "apply": {
+          "kind": "env",
+          "name": "LEONIDA_SKIP_INT3"
+        }
+      }
+    ],
+    "notes": [
+      "Mandy/Leonida D3D12 runtime.",
+      "LEONIDA_DLSS_DIR, LEONIDA_STREAMLINE_DIR and LEONIDA_FIDELITYFX_DIR point at the bundled runtime files.",
+      "DLSS upscaling needs LEONIDA_UPSCALE=dlss; FSR 3 frame generation needs LEONIDA_FSR_FRAMEGEN=1.",
+      "Bundled NVIDIA Streamline, AMD FidelityFX and Microsoft D3D12 runtime files.",
+      "First start may translate shaders; this can take several minutes."
+    ],
+    "env": {
+      "LEONIDA_DLSS_DIR": "{package}\\nvidia-sdk\\Streamline\\bin\\x64",
+      "LEONIDA_STREAMLINE_DIR": "{package}\\nvidia-sdk\\Streamline\\bin\\x64",
+      "LEONIDA_FIDELITYFX_DIR": "{package}\\fidelityfx"
+    }
+  },
+  "tags": [
+    "Win10",
+    "Win11",
+    "N卡"
+  ],
+  "notes": [
+    "参数由 Vic 管理；不同版本的默认值可能随分支更新而变化。"
+  ]
+}

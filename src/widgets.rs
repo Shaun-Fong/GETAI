@@ -18,8 +18,10 @@ pub enum WindowControl {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionVariant {
     Download,
+    Upload,
     Cancel,
     Activate,
+    Remove,
 }
 
 pub fn window_control(
@@ -122,7 +124,7 @@ pub fn table_action(
         )
     } else {
         match variant {
-            ActionVariant::Download => (
+            ActionVariant::Download | ActionVariant::Upload => (
                 if pressed {
                     theme::surface_selected()
                 } else if hovered {
@@ -179,6 +181,23 @@ pub fn table_action(
                     theme::accent()
                 },
             ),
+            ActionVariant::Remove => (
+                if hovered {
+                    theme::tint(theme::close_hover(), 18)
+                } else {
+                    Color32::TRANSPARENT
+                },
+                if hovered {
+                    theme::close_hover()
+                } else {
+                    theme::border_soft()
+                },
+                if hovered {
+                    theme::close_hover()
+                } else {
+                    theme::text_muted()
+                },
+            ),
         }
     };
 
@@ -196,6 +215,7 @@ pub fn table_action(
     let icon_center = Pos2::new(start_x + icon_w * 0.5, rect.center().y);
     match variant {
         ActionVariant::Download => draw_download(painter, icon_center, text_color),
+        ActionVariant::Upload => draw_upload(painter, icon_center, text_color),
         ActionVariant::Cancel => {
             let d = 2.9;
             let stroke = Stroke::new(1.25, text_color);
@@ -215,6 +235,24 @@ pub fn table_action(
             );
         }
         ActionVariant::Activate => draw_play(painter, icon_center, 7.0, text_color),
+        ActionVariant::Remove => {
+            let d = 2.8;
+            let stroke = Stroke::new(1.2, text_color);
+            painter.line_segment(
+                [
+                    Pos2::new(icon_center.x - d, icon_center.y - d),
+                    Pos2::new(icon_center.x + d, icon_center.y + d),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(icon_center.x + d, icon_center.y - d),
+                    Pos2::new(icon_center.x - d, icon_center.y + d),
+                ],
+                stroke,
+            );
+        }
     }
     painter.galley(
         Pos2::new(
@@ -335,7 +373,8 @@ pub fn update_button(ui: &mut Ui, rect: Rect, id: Id, updating: bool, label: &st
     })
 }
 
-pub fn launch_button(ui: &mut Ui, rect: Rect, enabled: bool) -> Response {
+pub fn launch_button(ui: &mut Ui, rect: Rect, enabled: bool, running: Option<&str>) -> Response {
+    let is_running = running.is_some();
     let sense = if enabled {
         Sense::click()
     } else {
@@ -346,7 +385,9 @@ pub fn launch_button(ui: &mut Ui, rect: Rect, enabled: bool) -> Response {
     let pressed = enabled && response.is_pointer_button_down_on();
     let painter = ui.painter();
 
-    let fill = if !enabled {
+    let fill = if is_running {
+        theme::accent_dim()
+    } else if !enabled {
         theme::surface()
     } else if pressed {
         theme::accent_pressed()
@@ -357,20 +398,35 @@ pub fn launch_button(ui: &mut Ui, rect: Rect, enabled: bool) -> Response {
     };
 
     painter.rect_filled(rect, 8.0, fill);
+    if is_running {
+        painter.rect_stroke(
+            rect.shrink(0.5),
+            8.0,
+            Stroke::new(1.0, theme::accent_line()),
+            StrokeKind::Inside,
+        );
+    }
 
-    let text_color = if enabled {
+    let text_color = if is_running {
+        theme::accent()
+    } else if enabled {
         Color32::WHITE
     } else {
         theme::text_faint()
     };
+    let label = running.unwrap_or("启动");
     let font = theme::strong(14.0);
-    let galley = painter.layout_no_wrap("启动".to_owned(), font, text_color);
+    let galley = painter.layout_no_wrap(label.to_owned(), font, text_color);
     let icon_w = 10.0;
     let gap = 9.0;
     let total = icon_w + gap + galley.size().x;
     let start_x = rect.center().x - total * 0.5;
     let icon_center = Pos2::new(start_x + icon_w * 0.5, rect.center().y);
-    draw_play(painter, icon_center, 9.0, text_color);
+    if is_running {
+        painter.circle_filled(icon_center, 3.2, theme::accent());
+    } else {
+        draw_play(painter, icon_center, 9.0, text_color);
+    }
     painter.galley(
         Pos2::new(
             start_x + icon_w + gap,
@@ -447,21 +503,13 @@ pub fn tab(ui: &mut Ui, rect: Rect, label: &str, active: bool) -> Response {
     } else {
         theme::regular(13.0)
     };
-    ui.painter().text(
-        Pos2::new(rect.left() + 1.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        font,
-        color,
-    );
+    ui.painter()
+        .text(rect.center(), Align2::CENTER_CENTER, label, font, color);
 
     if active {
         let y = rect.bottom() - 3.0;
         ui.painter().rect_filled(
-            Rect::from_min_max(
-                Pos2::new(rect.left(), y),
-                Pos2::new(rect.left() + 26.0, y + 2.0),
-            ),
+            Rect::from_center_size(Pos2::new(rect.center().x, y + 1.0), Vec2::new(26.0, 2.0)),
             1.0,
             theme::accent(),
         );
@@ -561,6 +609,78 @@ pub fn draw_check(painter: &Painter, center: Pos2, color: Color32) {
     );
 }
 
+pub fn draw_cross(painter: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.3, color);
+    painter.line_segment(
+        [
+            Pos2::new(center.x - 3.0, center.y - 3.0),
+            Pos2::new(center.x + 3.0, center.y + 3.0),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(center.x + 3.0, center.y - 3.0),
+            Pos2::new(center.x - 3.0, center.y + 3.0),
+        ],
+        stroke,
+    );
+}
+
+/// A small rotating sun used while a check is running.
+pub fn draw_spinner(painter: &Painter, center: Pos2, color: Color32, time: f32) {
+    painter.circle_stroke(center, 2.1, Stroke::new(1.0, color));
+    for i in 0..8 {
+        let angle = time * 3.2 + std::f32::consts::TAU * i as f32 / 8.0;
+        let dir = Vec2::new(angle.cos(), angle.sin());
+        painter.line_segment(
+            [center + dir * 4.1, center + dir * 6.4],
+            Stroke::new(1.0, color),
+        );
+    }
+}
+
+/// A pulsing ring of rays around a failed check.
+pub fn draw_fail_spark(painter: &Painter, center: Pos2, color: Color32, time: f32) {
+    let pulse = (0.35 + 0.65 * ((time * 5.0).sin() * 0.5 + 0.5)).clamp(0.0, 1.0);
+    let ray =
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), (pulse * 210.0) as u8);
+    for i in 0..8 {
+        let angle = std::f32::consts::TAU * i as f32 / 8.0;
+        let dir = Vec2::new(angle.cos(), angle.sin());
+        painter.line_segment(
+            [center + dir * 5.0, center + dir * 7.1],
+            Stroke::new(1.0, ray),
+        );
+    }
+}
+
+/// Shield outline used by the pre-launch firewall warning.
+pub fn draw_shield(painter: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.25, color);
+    let points = vec![
+        Pos2::new(center.x, center.y - 7.0),
+        Pos2::new(center.x + 5.8, center.y - 4.2),
+        Pos2::new(center.x + 5.8, center.y + 1.8),
+        Pos2::new(center.x, center.y + 7.0),
+        Pos2::new(center.x - 5.8, center.y + 1.8),
+        Pos2::new(center.x - 5.8, center.y - 4.2),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        points,
+        Color32::TRANSPARENT,
+        stroke,
+    ));
+    painter.line_segment(
+        [
+            Pos2::new(center.x, center.y - 2.7),
+            Pos2::new(center.x, center.y + 1.2),
+        ],
+        Stroke::new(1.2, color),
+    );
+    painter.circle_filled(Pos2::new(center.x, center.y + 3.9), 0.9, color);
+}
+
 pub fn draw_play(painter: &Painter, center: Pos2, height: f32, color: Color32) {
     let half = height * 0.5;
     let width = height * 0.82;
@@ -621,6 +741,38 @@ fn draw_download(painter: &Painter, center: Pos2, color: Color32) {
         [
             Pos2::new(center.x + 3.0, center.y),
             Pos2::new(center.x, center.y + 3.0),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(center.x - 4.0, center.y + 4.5),
+            Pos2::new(center.x + 4.0, center.y + 4.5),
+        ],
+        stroke,
+    );
+}
+
+fn draw_upload(painter: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.25, color);
+    painter.line_segment(
+        [
+            Pos2::new(center.x, center.y + 4.5),
+            Pos2::new(center.x, center.y - 2.5),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(center.x - 3.0, center.y),
+            Pos2::new(center.x, center.y - 3.0),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(center.x + 3.0, center.y),
+            Pos2::new(center.x, center.y - 3.0),
         ],
         stroke,
     );

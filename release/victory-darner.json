@@ -1,0 +1,562 @@
+{
+  "id": "darner",
+  "name": "Darner",
+  "owner": "TrustNo1-Coder",
+  "repo": "Darner",
+  "source_commit": "0f8f872aa4d2b75c4a7705ff9926acef9024f285",
+  "source_branch": "main",
+  "source_url": "https://codeberg.org/TrustNo1-Coder/Darner",
+  "platform": "windows-x86_64",
+  "license": "GPL-3.0-or-later",
+  "launch": {
+    "executable": "vic-darner.exe",
+    "game": {
+      "label": "GTA VI",
+      "file_name": "game_scarlett_master.exe"
+    },
+    "base_args": [
+      "play"
+    ],
+    "parameters": [
+      {
+        "id": "series",
+        "label": "主机模式",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "select",
+          "default": "series-x",
+          "choices": [
+            {
+              "label": "Series X",
+              "value": "series-x"
+            },
+            {
+              "label": "Series S",
+              "value": "series-s"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "flag",
+          "arg": "--series-s",
+          "when": "series-s"
+        },
+        "group": "运行模式"
+      },
+      {
+        "id": "resolution",
+        "label": "输出分辨率",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "select",
+          "default": "1440",
+          "choices": [
+            {
+              "label": "2560 × 1440",
+              "value": "1440"
+            },
+            {
+              "label": "1080p → 1440p",
+              "value": "1080to1440"
+            },
+            {
+              "label": "3840 × 2160",
+              "value": "4k"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "value",
+          "arg": "--res"
+        },
+        "group": "运行模式"
+      },
+      {
+        "id": "fps",
+        "label": "帧率上限",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "number",
+          "default": 1000,
+          "min": 1,
+          "max": 1000,
+          "step": 10
+        },
+        "apply": {
+          "kind": "value",
+          "arg": "--fps",
+          "omit": [
+            "1000"
+          ]
+        },
+        "group": "运行模式"
+      },
+      {
+        "id": "dlss",
+        "label": "DLSS",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "select",
+          "default": "off",
+          "choices": [
+            {
+              "label": "关闭",
+              "value": "off"
+            },
+            {
+              "label": "DLAA",
+              "value": "dlaa"
+            },
+            {
+              "label": "质量",
+              "value": "quality"
+            },
+            {
+              "label": "均衡",
+              "value": "balanced"
+            },
+            {
+              "label": "性能",
+              "value": "performance"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "value",
+          "arg": "--dlss"
+        },
+        "group": "画面与帧生成"
+      },
+      {
+        "id": "framegen",
+        "label": "帧生成倍率",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "number",
+          "default": 0,
+          "min": 0,
+          "max": 6,
+          "step": 1
+        },
+        "apply": {
+          "kind": "value",
+          "arg": "--framegen",
+          "omit": [
+            "0"
+          ]
+        },
+        "group": "画面与帧生成"
+      },
+      {
+        "id": "framegen_ready",
+        "label": "预生成帧开关",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "toggle",
+          "default": false
+        },
+        "apply": {
+          "kind": "flag",
+          "arg": "--framegen-ready",
+          "when": "true"
+        },
+        "group": "画面与帧生成"
+      },
+      {
+        "id": "fg_type",
+        "label": "帧生成实现",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "select",
+          "default": "fsr",
+          "choices": [
+            {
+              "label": "自动",
+              "value": "auto"
+            },
+            {
+              "label": "DLSS",
+              "value": "dlss"
+            },
+            {
+              "label": "FSR",
+              "value": "fsr"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "value",
+          "arg": "--fg-type"
+        },
+        "group": "画面与帧生成"
+      },
+      {
+        "id": "preload",
+        "label": "预加载着色器",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "toggle",
+          "default": false
+        },
+        "apply": {
+          "kind": "flag",
+          "arg": "--preload",
+          "when": "true"
+        },
+        "group": "加载与缓存"
+      },
+      {
+        "id": "victory_texture_no_wait",
+        "label": "不等待纹理",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "toggle",
+          "default": true
+        },
+        "apply": {
+          "kind": "set",
+          "name": "DARNER_TEXTURE_NO_WAIT"
+        },
+        "group": "加载与缓存"
+      },
+      {
+        "id": "victory_join_copies",
+        "label": "合并副本",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "number",
+          "default": 1,
+          "min": 0,
+          "max": 8,
+          "step": 1
+        },
+        "apply": {
+          "kind": "set",
+          "name": "DARNER_JOIN_COPIES"
+        },
+        "group": "加载与缓存"
+      },
+      {
+        "id": "victory_show_after",
+        "label": "显示后提交",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "number",
+          "default": 1,
+          "min": 0,
+          "max": 8,
+          "step": 1
+        },
+        "apply": {
+          "kind": "set",
+          "name": "DARNER_SHOW_AFTER"
+        },
+        "group": "加载与缓存"
+      },
+      {
+        "id": "victory_join_parts",
+        "label": "合并分片",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "number",
+          "default": 8,
+          "min": 1,
+          "max": 32,
+          "step": 1
+        },
+        "apply": {
+          "kind": "set",
+          "name": "DARNER_JOIN_PARTS"
+        },
+        "group": "加载与缓存"
+      },
+      {
+        "id": "victory_upload_ahead",
+        "label": "提前上传",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "toggle",
+          "default": true
+        },
+        "apply": {
+          "kind": "set",
+          "name": "DARNER_UPLOAD_AHEAD"
+        },
+        "group": "加载与缓存"
+      },
+      {
+        "id": "victory_levels_on_demand",
+        "label": "按需加载关卡",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "toggle",
+          "default": true
+        },
+        "apply": {
+          "kind": "set",
+          "name": "DARNER_LEVELS_ON_DEMAND"
+        },
+        "group": "加载与缓存"
+      },
+      {
+        "id": "victory_ambient_air",
+        "label": "环境空气光",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "decimal",
+          "default": 1.5,
+          "min": 0.0,
+          "max": 8.0,
+          "step": 0.1
+        },
+        "apply": {
+          "kind": "set",
+          "name": "DARNER_AMBIENT_AIR"
+        },
+        "group": "光照与地形"
+      },
+      {
+        "id": "victory_ambient",
+        "label": "环境光强度",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "decimal",
+          "default": 0.8,
+          "min": 0.0,
+          "max": 4.0,
+          "step": 0.05
+        },
+        "apply": {
+          "kind": "set",
+          "name": "DARNER_AMBIENT"
+        },
+        "group": "光照与地形"
+      },
+      {
+        "id": "victory_wide_back",
+        "label": "宽写回",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "toggle",
+          "default": true
+        },
+        "apply": {
+          "kind": "set",
+          "name": "DARNER_WIDE_BACK"
+        },
+        "group": "光照与地形"
+      },
+      {
+        "id": "victory_map_threads",
+        "label": "映射线程",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "number",
+          "default": 1,
+          "min": 1,
+          "max": 16,
+          "step": 1
+        },
+        "apply": {
+          "kind": "set",
+          "name": "DARNER_MAP_THREADS"
+        },
+        "group": "光照与地形"
+      },
+      {
+        "id": "victory_relay",
+        "label": "中转缓存",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "number",
+          "default": 2,
+          "min": 0,
+          "max": 16,
+          "step": 1
+        },
+        "apply": {
+          "kind": "set",
+          "name": "DARNER_RELAY"
+        },
+        "group": "显存与调度"
+      },
+      {
+        "id": "victory_card_rehash_runs",
+        "label": "缓存重哈希",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "number",
+          "default": 1,
+          "min": 0,
+          "max": 8,
+          "step": 1
+        },
+        "apply": {
+          "kind": "set",
+          "name": "DARNER_CARD_REHASH_RUNS"
+        },
+        "group": "显存与调度"
+      },
+      {
+        "id": "victory_indirect_window",
+        "label": "间接窗口",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "number",
+          "default": 1,
+          "min": 0,
+          "max": 8,
+          "step": 1
+        },
+        "apply": {
+          "kind": "set",
+          "name": "DARNER_INDIRECT_WINDOW"
+        },
+        "group": "显存与调度"
+      },
+      {
+        "id": "victory_relay_copy",
+        "label": "中转复制",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "toggle",
+          "default": true
+        },
+        "apply": {
+          "kind": "set",
+          "name": "DARNER_RELAY_COPY"
+        },
+        "group": "显存与调度"
+      },
+      {
+        "id": "victory_card_steps",
+        "label": "缓存步数",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "number",
+          "default": 2,
+          "min": 0,
+          "max": 8,
+          "step": 1
+        },
+        "apply": {
+          "kind": "set",
+          "name": "DARNER_CARD_STEPS"
+        },
+        "group": "显存与调度"
+      },
+      {
+        "id": "victory_indirect_batch",
+        "label": "间接批处理",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "number",
+          "default": 2,
+          "min": 0,
+          "max": 8,
+          "step": 1
+        },
+        "apply": {
+          "kind": "set",
+          "name": "DARNER_INDIRECT_BATCH"
+        },
+        "group": "显存与调度"
+      },
+      {
+        "id": "victory_card_awake",
+        "label": "缓存保持唤醒",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "toggle",
+          "default": false
+        },
+        "apply": {
+          "kind": "set",
+          "name": "DARNER_CARD_AWAKE"
+        },
+        "group": "显存与调度"
+      },
+      {
+        "id": "victory_thin",
+        "label": "精简资源",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "toggle",
+          "default": true
+        },
+        "apply": {
+          "kind": "set",
+          "name": "DARNER_THIN"
+        },
+        "group": "显存与调度"
+      },
+      {
+        "id": "victory_card_buffers_min_kb",
+        "label": "缓存缓冲下限 (KB)",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "number",
+          "default": 64,
+          "min": 0,
+          "max": 4096,
+          "step": 16
+        },
+        "apply": {
+          "kind": "set",
+          "name": "DARNER_CARD_BUFFERS_MIN_KB"
+        },
+        "group": "显存与调度"
+      },
+      {
+        "id": "victory_log",
+        "label": "日志级别",
+        "help": "调整该分支的 Victory 运行参数。",
+        "control": {
+          "kind": "select",
+          "default": "warn",
+          "choices": [
+            {
+              "label": "错误",
+              "value": "error"
+            },
+            {
+              "label": "警告",
+              "value": "warn"
+            },
+            {
+              "label": "信息",
+              "value": "info"
+            },
+            {
+              "label": "调试",
+              "value": "debug"
+            },
+            {
+              "label": "追踪",
+              "value": "trace"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "set",
+          "name": "DARNER_LOG"
+        },
+        "group": "调试"
+      }
+    ],
+    "notes": [
+      "Darner (Codeberg) runtime; play subcommand with bundled NVIDIA, AMD FidelityFX and Microsoft D3D12 files.",
+      "The parameter groups mirror the original VIctory-NVIDIA launcher and have been checked against Darner play --help.",
+      "First start may translate shaders; cache defaults to %LOCALAPPDATA%\\Darner\\cache-pareto."
+    ]
+  },
+  "tags": [
+    "Win10",
+    "Win11",
+    "N卡",
+    "A卡"
+  ],
+  "notes": [
+    "参数由 Vic 管理；不同版本的默认值可能随分支更新而变化。"
+  ]
+}

@@ -18,6 +18,8 @@ use std::{
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::packages::Package;
+
 /// Build metadata injected by the release workflow. Local builds fall back to
 /// the Cargo package version.
 pub const CURRENT_VERSION: &str = match option_env!("VIC_VERSION") {
@@ -25,16 +27,31 @@ pub const CURRENT_VERSION: &str = match option_env!("VIC_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
-const INFO_URL: &str =
-    "https://gh-proxy.org/https://github.com/Shaun-Fong/Vic/releases/latest/download/info.json";
-const RELEASE_PREFIX: &str = "https://github.com/Shaun-Fong/Vic/releases/download/";
+const LAUNCHER_URL: &str = "https://gh-proxy.org/https://github.com/Shaun-Fong/GETAI/releases/download/launcher-info-dev/launcher.json";
+const PACKAGES_URL: &str = "https://gh-proxy.org/https://github.com/Shaun-Fong/GETAI/releases/download/packages-info-dev/packages.json";
+const RELEASE_PREFIX: &str = "https://github.com/Shaun-Fong/GETAI/releases/download/";
 const PROXY_PREFIX: &str = "https://gh-proxy.org/";
 const USER_AGENT: &str = concat!("Vic-Updater/", env!("CARGO_PKG_VERSION"));
-const INFO_SCHEMA: u32 = 1;
+const INFO_SCHEMA: u32 = 2;
+
+pub fn user_agent() -> &'static str {
+    USER_AGENT
+}
+
+/// Version shown in the UI. Builds produced before the single-release
+/// migration may still carry a `-dev.N` suffix internally, but users only
+/// ever see one stable-looking version number.
+pub fn display_version() -> &'static str {
+    CURRENT_VERSION
+        .split_once("-dev.")
+        .map(|(version, _)| version)
+        .unwrap_or(CURRENT_VERSION)
+}
 
 #[derive(Clone, Debug)]
 pub struct Version {
     parts: Vec<u64>,
+    pre: Vec<String>,
 }
 
 impl PartialEq for Version {
@@ -53,8 +70,12 @@ impl Version {
             return Err("版本号为空".to_owned());
         }
 
+        let (core, pre) = match input.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (input, None),
+        };
         let mut parts = Vec::new();
-        for part in input.split('.') {
+        for part in core.split('.') {
             if part.is_empty() {
                 return Err(format!("版本号格式无效：{input}"));
             }
@@ -64,11 +85,37 @@ impl Version {
             parts.push(value);
         }
 
-        Ok(Self { parts })
+        let mut pre_parts = Vec::new();
+        if let Some(pre) = pre {
+            if pre.is_empty() {
+                return Err(format!("版本号格式无效：{input}"));
+            }
+            for part in pre.split('.') {
+                if part.is_empty()
+                    || !part
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                {
+                    return Err(format!("版本号格式无效：{input}"));
+                }
+                pre_parts.push(part.to_owned());
+            }
+            if pre_parts.first().map(String::as_str) != Some("dev") {
+                return Err(format!("版本号格式无效：{input}"));
+            }
+        }
+
+        Ok(Self {
+            parts,
+            pre: pre_parts,
+        })
     }
 
     pub fn current() -> Self {
-        Self::parse(CURRENT_VERSION).unwrap_or_else(|_| Self { parts: vec![0] })
+        Self::parse(CURRENT_VERSION).unwrap_or_else(|_| Self {
+            parts: vec![0],
+            pre: vec![],
+        })
     }
 }
 
@@ -80,7 +127,12 @@ impl fmt::Display for Version {
             .map(u64::to_string)
             .collect::<Vec<_>>()
             .join(".");
-        f.write_str(&text)
+        f.write_str(&text)?;
+        if !self.pre.is_empty() {
+            f.write_str("-")?;
+            f.write_str(&self.pre.join("."))?;
+        }
+        Ok(())
     }
 }
 
@@ -95,8 +147,35 @@ impl Ord for Version {
                 ordering => return ordering,
             }
         }
-        std::cmp::Ordering::Equal
+
+        match (self.pre.is_empty(), other.pre.is_empty()) {
+            (true, true) => std::cmp::Ordering::Equal,
+            (true, false) => std::cmp::Ordering::Greater,
+            (false, true) => std::cmp::Ordering::Less,
+            (false, false) => compare_prerelease(&self.pre, &other.pre),
+        }
     }
+}
+
+fn compare_prerelease(left: &[String], right: &[String]) -> std::cmp::Ordering {
+    let length = left.len().max(right.len());
+    for index in 0..length {
+        match (left.get(index), right.get(index)) {
+            (Some(left), Some(right)) => {
+                let ordering = match (left.parse::<u64>(), right.parse::<u64>()) {
+                    (Ok(left), Ok(right)) => left.cmp(&right),
+                    _ => left.cmp(right),
+                };
+                if ordering != std::cmp::Ordering::Equal {
+                    return ordering;
+                }
+            }
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (None, None) => break,
+        }
+    }
+    std::cmp::Ordering::Equal
 }
 
 impl PartialOrd for Version {
@@ -123,10 +202,30 @@ pub enum CheckOutcome {
     Available(Release),
 }
 
+/// The result of one manifest check. The announcement and package catalogue
+/// are independent of whether a launcher update is available.
+#[derive(Debug)]
+pub struct CheckResult {
+    pub outcome: CheckOutcome,
+    pub announcement: Option<String>,
+    pub packages: Vec<Package>,
+}
+
 #[derive(Deserialize)]
 struct InfoFile {
     schema: u32,
     launcher: LauncherInfo,
+    #[serde(default)]
+    announcement: String,
+    #[serde(default)]
+    packages: Vec<Package>,
+}
+
+#[derive(Deserialize)]
+struct PackagesFile {
+    schema: u32,
+    #[serde(default)]
+    packages: Vec<Package>,
 }
 
 #[derive(Deserialize)]
@@ -144,32 +243,69 @@ struct DownloadEntry {
     size: Option<u64>,
 }
 
-pub fn check_latest() -> Result<CheckOutcome, String> {
-    let current = Version::parse(CURRENT_VERSION)
-        .map_err(|error| format!("当前启动器版本号无效：{error}"))?;
-    let url = info_url();
+fn fetch_text(url: &str, allow_404: bool) -> Result<Option<String>, String> {
     let agent = http_agent(Duration::from_secs(30));
-
     let mut response = match agent
-        .get(&url)
+        .get(url)
         .header("User-Agent", USER_AGENT)
         .header("Cache-Control", "no-cache")
         .call()
     {
         Ok(response) => response,
-        Err(ureq::Error::StatusCode(404)) => return Ok(CheckOutcome::NoRelease),
+        Err(ureq::Error::StatusCode(404)) if allow_404 => return Ok(None),
         Err(error) => return Err(format!("获取更新信息失败：{error}")),
     };
-
     let body = response
         .body_mut()
         .read_to_string()
         .map_err(|error| format!("读取更新信息失败：{error}"))?;
-
-    parse_latest(&body, &current)
+    Ok(Some(body))
 }
 
-fn parse_latest(body: &str, current: &Version) -> Result<CheckOutcome, String> {
+pub fn check_latest() -> Result<CheckResult, String> {
+    let current = Version::parse(CURRENT_VERSION)
+        .map_err(|error| format!("当前启动器版本号无效：{error}"))?;
+    let launcher_url = format!("{}?t={}", LAUNCHER_URL, now_millis());
+    let Some(launcher_body) = fetch_text(&launcher_url, true)? else {
+        return Ok(CheckResult {
+            outcome: CheckOutcome::NoRelease,
+            announcement: None,
+            packages: Vec::new(),
+        });
+    };
+    let mut result = parse_latest(&launcher_body, &current)?;
+
+    let packages_url = format!("{}?t={}", PACKAGES_URL, now_millis());
+    let Some(packages_body) = fetch_text(&packages_url, false)? else {
+        return Err("构建包清单不存在".to_owned());
+    };
+    result.packages = parse_packages(&packages_body)?;
+    Ok(result)
+}
+
+fn now_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or_default()
+}
+
+fn parse_packages(body: &str) -> Result<Vec<Package>, String> {
+    let info: PackagesFile =
+        serde_json::from_str(body).map_err(|error| format!("构建包清单格式错误：{error}"))?;
+    if info.schema != INFO_SCHEMA {
+        return Err(format!(
+            "构建包清单版本不受支持：{}（需要 {}）",
+            info.schema, INFO_SCHEMA
+        ));
+    }
+    for package in &info.packages {
+        validate_package(package)?;
+    }
+    Ok(info.packages)
+}
+
+fn parse_latest(body: &str, current: &Version) -> Result<CheckResult, String> {
     let info: InfoFile =
         serde_json::from_str(body).map_err(|error| format!("更新信息格式错误：{error}"))?;
 
@@ -180,10 +316,19 @@ fn parse_latest(body: &str, current: &Version) -> Result<CheckOutcome, String> {
         ));
     }
 
+    for package in &info.packages {
+        validate_package(package)?;
+    }
+
+    let announcement = normalize_announcement(&info.announcement);
     let latest = Version::parse(&info.launcher.version)
         .map_err(|error| format!("更新信息中的版本号无效：{error}"))?;
     if latest <= *current {
-        return Ok(CheckOutcome::UpToDate);
+        return Ok(CheckResult {
+            outcome: CheckOutcome::UpToDate,
+            announcement,
+            packages: info.packages,
+        });
     }
 
     let platform = platform_key().ok_or_else(|| "当前系统或架构暂不支持自动更新".to_owned())?;
@@ -206,14 +351,134 @@ fn parse_latest(body: &str, current: &Version) -> Result<CheckOutcome, String> {
         }
     }
 
-    Ok(CheckOutcome::Available(Release {
-        version: latest,
-        platform,
-        proxied_url: proxy_url(&url),
-        url,
-        sha256,
-        size: entry.size,
-    }))
+    Ok(CheckResult {
+        outcome: CheckOutcome::Available(Release {
+            version: latest,
+            platform,
+            proxied_url: proxy_url(&url),
+            url,
+            sha256,
+            size: entry.size,
+        }),
+        announcement,
+        packages: info.packages,
+    })
+}
+
+fn validate_package(package: &Package) -> Result<(), String> {
+    if package.id.trim().is_empty() {
+        return Err("构建包缺少 id".to_owned());
+    }
+    if !package.is_windows_package() {
+        return Ok(());
+    }
+    if package.asset.url.trim().is_empty() {
+        return Err(format!("构建包 {} 缺少下载地址", package.id));
+    }
+    validate_release_url(package.asset.url.trim())?;
+    if let Some(sum) = &package.asset.sha256 {
+        let sum = sum.trim();
+        if sum.len() != 64 || !sum.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(format!("构建包 {} 的 SHA-256 无效", package.id));
+        }
+    } else {
+        return Err(format!("构建包 {} 缺少 SHA-256 校验值", package.id));
+    }
+    if package.asset.size.unwrap_or(0) == 0 {
+        return Err(format!("构建包 {} 缺少文件大小", package.id));
+    }
+    if package.launch.executable.trim().is_empty()
+        || package.launch.executable.contains('/')
+        || package.launch.executable.contains('\\')
+    {
+        return Err(format!("构建包 {} 的可执行文件名无效", package.id));
+    }
+    validate_launch(&package.launch)?;
+    Ok(())
+}
+
+fn validate_launch(launch: &crate::packages::LaunchManifest) -> Result<(), String> {
+    use crate::packages::{ParamApply, ParamControl};
+
+    let mut seen = std::collections::HashSet::new();
+    for parameter in &launch.parameters {
+        if parameter.id.trim().is_empty() || !seen.insert(parameter.id.clone()) {
+            return Err(format!("启动参数 id 缺失或重复：{}", parameter.id));
+        }
+        match &parameter.control {
+            ParamControl::Select { default, choices } => {
+                if choices.is_empty() || !choices.iter().any(|choice| choice.value == *default) {
+                    return Err(format!("启动参数 {} 的默认选项无效", parameter.id));
+                }
+            }
+            ParamControl::Number {
+                default,
+                min,
+                max,
+                step,
+            } => {
+                if *min > *max || *step <= 0 || *default < *min || *default > *max {
+                    return Err(format!("启动参数 {} 的数值范围无效", parameter.id));
+                }
+            }
+            ParamControl::Toggle { .. } => {}
+            ParamControl::Decimal {
+                default,
+                min,
+                max,
+                step,
+            } => {
+                if !min.is_finite()
+                    || !max.is_finite()
+                    || !step.is_finite()
+                    || *min > *max
+                    || *step <= 0.0
+                    || *default < *min
+                    || *default > *max
+                {
+                    return Err(format!("启动参数 {} 的小数范围无效", parameter.id));
+                }
+            }
+        }
+        if let ParamApply::Flag { arg, when } = &parameter.apply {
+            if arg.trim().is_empty() || when.is_empty() {
+                return Err(format!("启动参数 {} 的 flag 配置无效", parameter.id));
+            }
+        }
+        if let ParamApply::Value { arg, .. } = &parameter.apply {
+            if arg.trim().is_empty() {
+                return Err(format!("启动参数 {} 的 value 配置无效", parameter.id));
+            }
+        }
+        if let ParamApply::Set { name } = &parameter.apply {
+            let known_prefix = ["VICTORY_", "DARNER_", "LEONIDA_"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix));
+            let valid = known_prefix
+                && name
+                    .chars()
+                    .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_');
+            if !valid {
+                return Err(format!("启动参数 {} 的 --set 名称无效", parameter.id));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn normalize_announcement(raw: &str) -> Option<String> {
+    let text = raw
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim()
+        .trim_start_matches('\u{feff}')
+        .trim()
+        .to_owned();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
 }
 
 pub fn platform_key() -> Option<&'static str> {
@@ -232,14 +497,6 @@ pub fn proxy_url(url: &str) -> String {
     } else {
         format!("{PROXY_PREFIX}{url}")
     }
-}
-
-fn info_url() -> String {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or(0);
-    format!("{INFO_URL}?t={stamp}")
 }
 
 fn validate_release_url(url: &str) -> Result<(), String> {
@@ -618,6 +875,12 @@ mod tests {
         assert!(current("2026.12.2.0") > current("2026.12.1.99"));
         assert_eq!(current("1.0"), current("1.0.0"));
         assert_eq!(current("2").parts, vec![2]);
+        assert!(current("2026.12.1.0") > current("2026.12.1.0-dev.1"));
+        assert!(current("2026.12.1.0-dev.2") > current("2026.12.1.0-dev.1"));
+        assert_eq!(
+            Version::parse("2026.12.1.0-dev.1").unwrap().to_string(),
+            "2026.12.1.0-dev.1"
+        );
     }
 
     #[test]
@@ -629,7 +892,7 @@ mod tests {
 
     #[test]
     fn proxy_url_is_added_only_once() {
-        let url = "https://github.com/Shaun-Fong/Vic/releases/download/v1/vic.exe";
+        let url = "https://github.com/Shaun-Fong/GETAI/releases/download/v1/vic.exe";
         let proxied = proxy_url(url);
         assert_eq!(proxied, format!("https://gh-proxy.org/{url}"));
         assert_eq!(proxy_url(&proxied), proxied);
@@ -642,21 +905,28 @@ mod tests {
         files.insert(
             platform.to_owned(),
             serde_json::json!({
-                "url": "https://github.com/Shaun-Fong/Vic/releases/download/v2026.12.1.0/vic-test.exe",
+                "url": "https://github.com/Shaun-Fong/GETAI/releases/download/v2026.12.1.0/vic-test.exe",
                 "sha256": "a".repeat(64),
                 "size": 42
             }),
         );
         let body = serde_json::json!({
-            "schema": 1,
+            "schema": 2,
+            "announcement": "  本周更新维护公告\n第二行  ",
             "launcher": {
                 "version": "2026.12.1.0",
                 "files": files
-            }
+            },
+            "packages": []
         })
         .to_string();
 
-        let outcome = parse_latest(&body, &current("1.0.0")).unwrap();
+        let result = parse_latest(&body, &current("1.0.0")).unwrap();
+        let CheckResult {
+            outcome,
+            announcement,
+            ..
+        } = result;
         let CheckOutcome::Available(release) = outcome else {
             panic!("expected an available release");
         };
@@ -665,6 +935,7 @@ mod tests {
         assert_eq!(release.platform, platform);
         assert_eq!(release.size, Some(42));
         assert!(release.proxied_url.starts_with(PROXY_PREFIX));
+        assert_eq!(announcement.as_deref(), Some("本周更新维护公告\n第二行"));
     }
 
     #[test]
@@ -674,22 +945,54 @@ mod tests {
         files.insert(
             platform.to_owned(),
             serde_json::json!({
-                "url": "https://github.com/Shaun-Fong/Vic/releases/download/v1.0.0/vic-test.exe"
+                "url": "https://github.com/Shaun-Fong/GETAI/releases/download/v1.0.0/vic-test.exe"
             }),
         );
         let body = serde_json::json!({
-            "schema": 1,
+            "schema": 2,
             "launcher": {
                 "version": "1.0.0",
                 "files": files
-            }
+            },
+            "packages": []
         })
         .to_string();
 
-        assert!(matches!(
-            parse_latest(&body, &current("1.0.0")).unwrap(),
-            CheckOutcome::UpToDate
-        ));
+        let result = parse_latest(&body, &current("1.0.0")).unwrap();
+        assert!(matches!(result.outcome, CheckOutcome::UpToDate));
+        assert_eq!(result.announcement, None);
+    }
+
+    #[test]
+    fn announcement_is_optional_and_empty_values_are_ignored() {
+        let platform = platform_key().expect("test platform should be supported");
+        let mut files = serde_json::Map::new();
+        files.insert(
+            platform.to_owned(),
+            serde_json::json!({
+                "url": "https://github.com/Shaun-Fong/GETAI/releases/download/v1.0.0/vic-test.exe"
+            }),
+        );
+
+        for announcement in [
+            serde_json::Value::Null,
+            serde_json::json!(""),
+            serde_json::json!("  \n "),
+        ] {
+            let mut body = serde_json::json!({
+                "schema": 2,
+                "launcher": {
+                    "version": "1.0.0",
+                    "files": files.clone()
+                },
+                "packages": []
+            });
+            if !announcement.is_null() {
+                body["announcement"] = announcement;
+            }
+            let result = parse_latest(&body.to_string(), &current("1.0.0")).unwrap();
+            assert_eq!(result.announcement, None);
+        }
     }
 
     #[test]

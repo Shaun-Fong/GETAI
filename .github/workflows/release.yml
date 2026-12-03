@@ -1,9 +1,30 @@
 name: Release
 
 on:
+  # Manual launcher release. The hourly scheduler dispatches this workflow with
+  # packages_only=true and never builds or publishes Vic.
+  workflow_dispatch:
+    inputs:
+      packages_only:
+        description: Build and publish branch packages without building Vic
+        required: false
+        type: boolean
+        default: true
+      launcher_version:
+        description: Launcher version for packages_only=false (for example 2026.12.3.3)
+        required: false
+        type: string
+        default: ""
+      force:
+        description: Build even when the source fingerprint is unchanged
+        required: false
+        type: boolean
+        default: false
+  # Publish the launcher only for a version tag pushed on the release branch.
+  # A tag from any other branch is rejected by the prepare job.
   push:
-    branches:
-      - release
+    tags:
+      - "v*"
 
 permissions:
   contents: write
@@ -14,40 +35,249 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  NV_REPO: trustno1-coder/VIctory-NVIDIA
+  NV_BRANCH: main
+  FOX_REPO: readmet3xt-lab/foxhound
+  FOX_BRANCH: main
+  REV_REPO: ReTerryDavis/ReVIctory
+  REV_BRANCH: main
+  VAMD_REPO: eikkapine/victory-amd
+  VAMD_BRANCH: main
+  MANDY_REPO: ProjectLeonida/mandy
+  MANDY_BRANCH: main
+  DARNER_REPO: TrustNo1-Coder/Darner
+  DARNER_BRANCH: main
+  VIC_DEV_BRANCH: dev
 
 jobs:
   prepare:
-    name: Prepare release version
+    name: Prepare
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.version.outputs.version }}
-      tag: ${{ steps.version.outputs.tag }}
-      previous_tag: ${{ steps.version.outputs.previous_tag }}
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
+      channel: ${{ steps.release.outputs.channel }}
+      skip: ${{ steps.release.outputs.skip }}
+      fingerprint: ${{ steps.release.outputs.fingerprint }}
+      source_commit: ${{ steps.release.outputs.source_commit }}
+      fox_sha: ${{ steps.refs.outputs.fox_sha }}
+      rev_sha: ${{ steps.refs.outputs.rev_sha }}
+      vamd_sha: ${{ steps.refs.outputs.vamd_sha }}
+      mandy_sha: ${{ steps.refs.outputs.mandy_sha }}
+      darner_sha: ${{ steps.refs.outputs.darner_sha }}
+      vic_commit: ${{ steps.release.outputs.vic_commit }}
+      previous_tag: ${{ steps.release.outputs.previous_tag }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
+      packages_only: ${{ steps.release.outputs.packages_only }}
     steps:
-      - name: Check out repository
+      - name: Check out source
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
 
-      - name: Resolve version
-        id: version
+      - name: Validate NVIDIA launch manifest
+        run: |
+          python - <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          spec = json.loads(Path("release/victory-nvidia.json").read_text(encoding="utf-8"))
+          params = spec["launch"]["parameters"]
+          ids = [p["id"] for p in params]
+          if len(ids) != len(set(ids)):
+              sys.exit("duplicate launch parameter id")
+          expected = {
+              "VICTORY_AMBIENT_AIR", "VICTORY_AMBIENT",
+              "VICTORY_TEXTURE_NO_WAIT", "VICTORY_RELAY", "VICTORY_WIDE_BACK",
+              "VICTORY_CARD_REHASH_RUNS", "VICTORY_JOIN_COPIES",
+              "VICTORY_INDIRECT_WINDOW", "VICTORY_RELAY_COPY", "VICTORY_CARD_STEPS",
+              "VICTORY_INDIRECT_BATCH", "VICTORY_MAP_THREADS", "VICTORY_CARD_AWAKE",
+              "VICTORY_SHOW_AFTER", "VICTORY_THIN", "VICTORY_JOIN_PARTS",
+              "VICTORY_UPLOAD_AHEAD", "VICTORY_LEVELS_ON_DEMAND",
+              "VICTORY_CARD_BUFFERS_MIN_KB", "VICTORY_LOG",
+          }
+          actual = {p["apply"]["name"] for p in params if p["apply"].get("kind") == "set"}
+          missing = sorted(expected - actual)
+          if missing:
+              sys.exit(f"missing VICTORY_* controls: {', '.join(missing)}")
+          ungrouped = [p["id"] for p in params if not p.get("group", "").strip()]
+          if ungrouped:
+              sys.exit(f"launch parameters without group: {', '.join(ungrouped)}")
+          groups = sorted({p["group"] for p in params})
+          print(f"Validated {len(params)} launch parameters ({len(actual)} VICTORY_* switches)")
+          print(f"Groups: {', '.join(groups)}")
+          PY
+
+      - name: Validate Foxhound launch manifest
+        run: |
+          python - <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          spec = json.loads(Path("release/victory-foxhound.json").read_text(encoding="utf-8"))
+          params = spec["launch"]["parameters"]
+          ids = [p["id"] for p in params]
+          if len(ids) != len(set(ids)):
+              sys.exit("duplicate Foxhound launch parameter id")
+          if len(params) != 12:
+              sys.exit(f"expected 12 Foxhound launch parameters, got {len(params)}")
+          ungrouped = [p["id"] for p in params if not p.get("group", "").strip()]
+          if ungrouped:
+              sys.exit(f"Foxhound parameters without group: {', '.join(ungrouped)}")
+          env = spec["launch"].get("env", {})
+          if len(env) < 45:
+              sys.exit(f"Foxhound base env is unexpectedly small: {len(env)}")
+          if not str(spec.get("source_commit", "")).strip():
+              sys.exit("Foxhound source commit is empty")
+          print(f"Validated {len(params)} Foxhound launch parameters, {len(env)} base env vars")
+          print(f"Groups: {', '.join(sorted({p['group'] for p in params}))}")
+          PY
+
+      - name: Resolve sources
+        id: refs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TODAY=$(TZ=Asia/Shanghai date +%Y.%-m.%-d)
-          PREV_TAG=$(gh release list --limit 1 --json tagName --jq '.[0].tagName // ""')
-          N=0
-          if [[ "$PREV_TAG" == "v${TODAY}."* ]]; then
-            N=$(( ${PREV_TAG##*.} + 1 ))
+          DEV_SHA=$(git rev-parse HEAD)
+          FOX_SHA=$(git ls-remote "https://github.com/${FOX_REPO}.git" "refs/heads/${FOX_BRANCH}" | cut -f1)
+          REV_SHA=$(git ls-remote "https://github.com/${REV_REPO}.git" "refs/heads/${REV_BRANCH}" | cut -f1)
+          VAMD_SHA="edddc19439146ba9d255eeb431e6ad40ec840dd3"
+          MANDY_SHA=$(git ls-remote "https://github.com/${MANDY_REPO}.git" "refs/heads/${MANDY_BRANCH}" | cut -f1)
+          DARNER_SHA=$(git ls-remote "https://codeberg.org/${DARNER_REPO}.git" "refs/heads/${DARNER_BRANCH}" | cut -f1)
+          if [ -z "$DEV_SHA" ] || [ -z "$FOX_SHA" ] || [ -z "$REV_SHA" ] || [ -z "$VAMD_SHA" ] || [ -z "$MANDY_SHA" ] || [ -z "$DARNER_SHA" ]; then
+            echo "::error::Could not resolve all source commits"
+            exit 1
           fi
-          VERSION="${TODAY}.${N}"
-          printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
-          printf 'tag=v%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
-          printf 'previous_tag=%s\n' "$PREV_TAG" >> "$GITHUB_OUTPUT"
-          echo "Preparing Vic ${VERSION}; previous release: ${PREV_TAG:-none}"
+          printf 'dev_sha=%s\n' "$DEV_SHA" >> "$GITHUB_OUTPUT"
+          printf 'fox_sha=%s\n' "$FOX_SHA" >> "$GITHUB_OUTPUT"
+          printf 'rev_sha=%s\n' "$REV_SHA" >> "$GITHUB_OUTPUT"
+          printf 'vamd_sha=%s\n' "$VAMD_SHA" >> "$GITHUB_OUTPUT"
+          printf 'mandy_sha=%s\n' "$MANDY_SHA" >> "$GITHUB_OUTPUT"
+          printf 'darner_sha=%s\n' "$DARNER_SHA" >> "$GITHUB_OUTPUT"
+          echo "Vic dev: $DEV_SHA"
+          echo "Foxhound: $FOX_SHA"
+          echo "ReVIctory: $REV_SHA"
+          echo "victory-amd: $VAMD_SHA"
+          echo "Mandy: $MANDY_SHA"
+          echo "Darner: $DARNER_SHA"
 
-  build:
-    name: Build (${{ matrix.artifact }})
+      - name: Fetch previous packages catalogue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p previous
+          if ! gh release download packages-info-dev --pattern packages.json --dir previous 2>/dev/null; then
+            echo "No previous packages.json; this will be a first package build"
+            rm -f previous/packages.json
+          fi
+
+      - name: Compute version and fingerprint
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          FORCE: ${{ inputs.force }}
+          PACKAGES_ONLY: ${{ inputs.packages_only }}
+          LAUNCHER_VERSION: ${{ inputs.launcher_version }}
+          DEV_SHA: ${{ steps.refs.outputs.dev_sha }}
+          FOX_SHA: ${{ steps.refs.outputs.fox_sha }}
+          REV_SHA: ${{ steps.refs.outputs.rev_sha }}
+          VAMD_SHA: ${{ steps.refs.outputs.vamd_sha }}
+          MANDY_SHA: ${{ steps.refs.outputs.mandy_sha }}
+          DARNER_SHA: ${{ steps.refs.outputs.darner_sha }}
+        run: |
+          set -euo pipefail
+          TODAY=$(TZ=Asia/Shanghai date +%Y.%-m.%-d)
+          if [ "$EVENT_NAME" = "push" ]; then
+            # A version tag is a launcher release, never a package run.
+            PACKAGES_ONLY="false"
+          else
+            PACKAGES_ONLY="${PACKAGES_ONLY:-true}"
+          fi
+
+          PREV_FP=""
+          if [ -f previous/packages.json ]; then
+            PREV_FP=$(python -c 'import json; print(json.load(open("previous/packages.json", encoding="utf-8")).get("fingerprint", ""))')
+          fi
+
+          SPEC_NV=$(sha256sum release/victory-nvidia.json | cut -d' ' -f1)
+          SPEC_FOX=$(sha256sum release/victory-foxhound.json | cut -d' ' -f1)
+          SPEC_REV=$(sha256sum release/victory-revictory.json | cut -d' ' -f1)
+          SPEC_VAMD=$(sha256sum release/victory-victory-amd.json | cut -d' ' -f1)
+          SPEC_MANDY=$(sha256sum release/victory-mandy.json | cut -d' ' -f1)
+          SPEC_DARNER=$(sha256sum release/victory-darner.json | cut -d' ' -f1)
+          SCRIPT_HASH=$(cat scripts/update_manifest.py scripts/release_info.py scripts/package_catalog.py Cargo.lock | sha256sum | cut -d' ' -f1)
+          # Vic changes should not rebuild fork packages. Include only fork
+          # revisions, package specs and the packaging scripts.
+          FINGERPRINT=$(printf '%s\n' "$FOX_SHA" "$REV_SHA" "$VAMD_SHA" "$MANDY_SHA" "$DARNER_SHA" "$SPEC_NV" "$SPEC_FOX" "$SPEC_REV" "$SPEC_VAMD" "$SPEC_MANDY" "$SPEC_DARNER" "$SCRIPT_HASH" | sha256sum | cut -d' ' -f1)
+          CHANNEL="dev"
+          PRERELEASE="false"
+          SOURCE_COMMIT=""
+          VIC_COMMIT="$DEV_SHA"
+          PREVIOUS_TAG="dev-latest"
+          FINGERPRINT_VALUE="$FINGERPRINT"
+
+          if [ "$PACKAGES_ONLY" = "true" ]; then
+            VERSION="${TODAY}.${GITHUB_RUN_NUMBER}"
+            TAG="pkg-${VERSION}"
+            SKIP="false"
+            if [ "${FORCE:-false}" != "true" ] && [ "$FINGERPRINT" = "$PREV_FP" ]; then
+              SKIP="true"
+            fi
+          else
+            if [ "$EVENT_NAME" = "push" ]; then
+              if [[ "$REF_NAME" != v* ]]; then
+                echo "::error::Launcher tags must look like v<version>."
+                exit 1
+              fi
+              git fetch --no-tags origin release:refs/remotes/origin/release
+              if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/release; then
+                echo "::error::Launcher tags must be pushed on the release branch."
+                exit 1
+              fi
+              VERSION="${REF_NAME#v}"
+            else
+              if [ "$REF_NAME" != "release" ]; then
+                echo "::error::Manual launcher releases must be dispatched from the release branch."
+                exit 1
+              fi
+              VERSION="${LAUNCHER_VERSION#v}"
+            fi
+            if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+              echo "::error::Invalid launcher version '$VERSION'. Set launcher_version (for example 2026.12.3.3) or push a v<version> tag."
+              exit 1
+            fi
+            TAG="v${VERSION}"
+            SKIP="false"
+            # A manual/tag launcher release is always intentional and must not be skipped.
+            FINGERPRINT="launcher:${VERSION}:${DEV_SHA}"
+            FINGERPRINT_VALUE="$FINGERPRINT"
+          fi
+
+          printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
+          printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
+          printf 'channel=%s\n' "$CHANNEL" >> "$GITHUB_OUTPUT"
+          printf 'skip=%s\n' "$SKIP" >> "$GITHUB_OUTPUT"
+          printf 'fingerprint=%s\n' "$FINGERPRINT_VALUE" >> "$GITHUB_OUTPUT"
+          printf 'source_commit=%s\n' "$SOURCE_COMMIT" >> "$GITHUB_OUTPUT"
+          printf 'vic_commit=%s\n' "$VIC_COMMIT" >> "$GITHUB_OUTPUT"
+          printf 'previous_tag=%s\n' "$PREVIOUS_TAG" >> "$GITHUB_OUTPUT"
+          printf 'prerelease=%s\n' "$PRERELEASE" >> "$GITHUB_OUTPUT"
+          printf 'packages_only=%s\n' "$PACKAGES_ONLY" >> "$GITHUB_OUTPUT"
+          echo "Packages only: $PACKAGES_ONLY; version: $VERSION; skip: $SKIP"
+          echo "Fingerprint: $FINGERPRINT_VALUE"
+          echo "Vic source: $VIC_COMMIT"
+
+  build-vic:
+    name: Build Vic (${{ matrix.artifact }})
     needs: prepare
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.packages_only != 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -56,35 +286,38 @@ jobs:
         include:
           - os: windows-latest
             artifact: vic-windows-x86_64.exe
+            target: ""
             binary: target/release/vic.exe
-          - os: ubuntu-latest
-            artifact: vic-linux-x86_64
-            binary: target/release/vic
-          - os: macos-15
-            artifact: vic-macos-aarch64
-            binary: target/release/vic
-          - os: macos-15-intel
-            artifact: vic-macos-x86_64
-            binary: target/release/vic
+          # Linux and macOS builds are temporarily disabled. Re-enable these
+          # matrix entries (and the matching publish assets) when needed.
+          # - os: ubuntu-latest
+          #   artifact: vic-linux-x86_64
+          #   target: ""
+          #   binary: target/release/vic
+          # macOS arm64 runners are not available to this account (they remain
+          # queued until GitHub cancels them). Cross-compile the arm64 binary
+          # from the working Intel macOS runner instead.
+          # - os: macos-15-intel
+          #   artifact: vic-macos-aarch64
+          #   target: aarch64-apple-darwin
+          #   binary: target/aarch64-apple-darwin/release/vic
+          # - os: macos-15-intel
+          #   artifact: vic-macos-x86_64
+          #   target: ""
+          #   binary: target/release/vic
     steps:
-      - name: Check out repository
+      - name: Check out approved/base source
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.vic_commit }}
 
-      - name: Install Linux GUI dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config \
-            libxkbcommon-dev \
-            libwayland-dev \
-            libx11-dev \
-            libxcb1-dev \
-            libxcb-render0-dev \
-            libxcb-shape0-dev \
-            libxcb-xfixes0-dev \
-            libgl1-mesa-dev \
-            libudev-dev
+      # Linux GUI build dependencies are disabled together with the Linux job.
+      # - name: Install Linux GUI build dependencies
+      #   if: runner.os == 'Linux'
+      #   run: |
+      #     sudo apt-get update
+      #     sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+      #       libx11-dev libxcb1-dev libgl1-mesa-dev libudev-dev pkg-config
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -92,79 +325,556 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
 
+      - name: Install Rust target
+        if: matrix.target != ''
+        run: rustup target add ${{ matrix.target }}
+
       - name: Build Vic
+        if: matrix.target == ''
         env:
           VIC_VERSION: ${{ needs.prepare.outputs.version }}
         run: cargo build --locked --release
+
+      - name: Build Vic (cross target)
+        if: matrix.target != ''
+        env:
+          VIC_VERSION: ${{ needs.prepare.outputs.version }}
+        run: cargo build --locked --release --target ${{ matrix.target }}
 
       - name: Stage release asset
         shell: bash
         run: |
           mkdir -p dist
           cp "${{ matrix.binary }}" "dist/${{ matrix.artifact }}"
-          ls -lh "dist/${{ matrix.artifact }}"
 
       - name: Upload release asset
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
+          name: asset-${{ matrix.artifact }}
           path: dist/${{ matrix.artifact }}
           if-no-files-found: error
 
-  publish:
-    name: Publish GitHub release
+  build-victory-foxhound:
+    name: Build Foxhound
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out Foxhound
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FOX_REPO }}
+          ref: ${{ needs.prepare.outputs.fox_sha }}
+          path: foxhound
+
+      - name: Check out Vic runtime scripts
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ needs.prepare.outputs.vic_commit }}
+          path: vic-source
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: foxhound
+
+      - name: Build Foxhound
+        working-directory: foxhound
+        run: cargo build --locked --release -p victory
+
+      - name: Smoke test Foxhound launcher
+        working-directory: foxhound
+        shell: pwsh
+        run: |
+          $bytes = [IO.File]::ReadAllBytes("target\release\victory.exe")
+          if ($bytes.Length -lt 1024) { throw "victory.exe is unexpectedly small" }
+          .\target\release\victory.exe run --help | Out-Host
+
+      - name: Bundle Foxhound runtime files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'dist\stage-foxhound'
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force $stage | Out-Null
+
+          & .\vic-source\scripts\runtime\get-nvidia-sdks.ps1 -To (Join-Path $stage 'nvidia-sdk')
+          & .\vic-source\scripts\runtime\get-amd-fsr.ps1 -To (Join-Path $stage 'fidelityfx')
+          & .\vic-source\scripts\runtime\get-d3d12.ps1 -To (Join-Path $stage 'D3D12')
+
+          Copy-Item .\foxhound\target\release\victory.exe (Join-Path $stage 'vic-foxhound-victory.exe')
+          Copy-Item .\foxhound\LICENSE (Join-Path $stage 'FOXHOUND-LICENSE.txt') -ErrorAction SilentlyContinue
+
+          @"
+          Foxhound runtime package
+          ========================
+          This package includes the NVIDIA Streamline, AMD FidelityFX and
+          Microsoft D3D12 runtime files required by Foxhound.
+          Their respective licence files are stored beside the DLLs.
+          Foxhound source: https://github.com/$env:FOX_REPO
+          Foxhound commit: ${{ needs.prepare.outputs.fox_sha }}
+          Built by Vic: ${{ needs.prepare.outputs.version }}
+          "@ | Set-Content (Join-Path $stage 'RUNTIME-README.txt') -Encoding utf8
+
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'dist\vic-foxhound-runtime.zip'
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+          $size = (Get-Item $zip).Length
+          if ($size -lt 50MB) { throw "Foxhound runtime archive is unexpectedly small: $size bytes" }
+          Write-Host ("Foxhound archive: {0:N1} MB" -f ($size / 1MB))
+
+      - name: Upload release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-victory-foxhound
+          path: dist/vic-foxhound-runtime.zip
+          if-no-files-found: error
+
+  build-victory-revictory:
+    name: Build ReVIctory
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out ReVIctory
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.REV_REPO }}
+          ref: ${{ needs.prepare.outputs.rev_sha }}
+          path: revictory
+      - name: Check out Vic runtime scripts
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ needs.prepare.outputs.vic_commit }}
+          path: vic-source
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: revictory
+      - name: Build ReVIctory
+        working-directory: revictory
+        run: cargo build --locked --release -p victory
+      - name: Smoke test launcher
+        working-directory: revictory
+        shell: pwsh
+        run: |
+          $bytes = [IO.File]::ReadAllBytes("target\release\victory.exe")
+          if ($bytes.Length -lt 1024) { throw "victory.exe is unexpectedly small" }
+          .\target\release\victory.exe run --help | Out-Host
+      - name: Bundle ReVIctory runtime files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'dist\stage-revictory'
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          & .\vic-source\scripts\runtime\get-d3d12.ps1 -To (Join-Path $stage 'D3D12')
+          & .\vic-source\scripts\runtime\get-amd-fsr.ps1 -To (Join-Path $stage 'fidelityfx')
+          Copy-Item .\revictory\target\release\victory.exe (Join-Path $stage 'vic-revictory-victory.exe')
+          Copy-Item .\revictory\LICENSE (Join-Path $stage 'REVICTORY-LICENSE.txt') -ErrorAction SilentlyContinue
+          @"
+          ReVIctory runtime package
+          ========================
+          ReVIctory source: https://github.com/$env:REV_REPO
+          ReVIctory commit: ${{ needs.prepare.outputs.rev_sha }}
+          Built by Vic: ${{ needs.prepare.outputs.version }}
+          "@ | Set-Content (Join-Path $stage 'RUNTIME-README.txt') -Encoding utf8
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'dist\vic-revictory-runtime.zip'
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+          $size = (Get-Item $zip).Length
+          if ($size -lt 5MB) { throw "ReVIctory archive is unexpectedly small: $size bytes" }
+          Write-Host ("ReVIctory archive: {0:N1} MB" -f ($size / 1MB))
+      - name: Upload release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-victory-revictory
+          path: dist/vic-revictory-runtime.zip
+          if-no-files-found: error
+
+  build-victory-amd-package:
+    name: Build victory-amd
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out victory-amd
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.VAMD_REPO }}
+          ref: ${{ needs.prepare.outputs.vamd_sha }}
+          path: victory-amd
+      - name: Check out Vic runtime scripts
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ needs.prepare.outputs.vic_commit }}
+          path: vic-source
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: victory-amd
+      - name: Build victory-amd
+        working-directory: victory-amd
+        run: cargo build --locked --release -p victory
+      - name: Smoke test launcher
+        working-directory: victory-amd
+        shell: pwsh
+        run: |
+          $bytes = [IO.File]::ReadAllBytes("target\release\victory.exe")
+          if ($bytes.Length -lt 1024) { throw "victory.exe is unexpectedly small" }
+          .\target\release\victory.exe run --help | Out-Host
+      - name: Bundle victory-amd runtime files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'dist\stage-victory-amd'
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          & .\vic-source\scripts\runtime\get-d3d12.ps1 -To (Join-Path $stage 'D3D12')
+          & .\vic-source\scripts\runtime\get-amd-fsr.ps1 -To (Join-Path $stage 'fidelityfx')
+          Copy-Item .\victory-amd\target\release\victory.exe (Join-Path $stage 'vic-victory-amd-victory.exe')
+          Copy-Item .\victory-amd\LICENSE (Join-Path $stage 'VICTORY-AMD-LICENSE.txt') -ErrorAction SilentlyContinue
+          @"
+          victory-amd runtime package
+          ==========================
+          victory-amd source: https://github.com/$env:VAMD_REPO
+          victory-amd commit: ${{ needs.prepare.outputs.vamd_sha }}
+          Built by Vic: ${{ needs.prepare.outputs.version }}
+          "@ | Set-Content (Join-Path $stage 'RUNTIME-README.txt') -Encoding utf8
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'dist\vic-victory-amd-runtime.zip'
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+          $size = (Get-Item $zip).Length
+          if ($size -lt 5MB) { throw "victory-amd archive is unexpectedly small: $size bytes" }
+          Write-Host ("victory-amd archive: {0:N1} MB" -f ($size / 1MB))
+      - name: Upload release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-victory-amd
+          path: dist/vic-victory-amd-runtime.zip
+          if-no-files-found: error
+
+  build-victory-mandy:
+    name: Build Mandy
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out Mandy
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.MANDY_REPO }}
+          ref: ${{ needs.prepare.outputs.mandy_sha }}
+          path: mandy
+      - name: Check out Vic runtime scripts
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ needs.prepare.outputs.vic_commit }}
+          path: vic-source
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: mandy/d3d12
+      - name: Build Mandy
+        working-directory: mandy/d3d12
+        run: cargo build --locked --release -p leonida
+      - name: Smoke test launcher
+        working-directory: mandy/d3d12
+        shell: pwsh
+        run: |
+          $bytes = [IO.File]::ReadAllBytes("target\release\leonida.exe")
+          if ($bytes.Length -lt 1024) { throw "leonida.exe is unexpectedly small" }
+          .\target\release\leonida.exe run --help | Out-Host
+      - name: Bundle Mandy runtime files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'dist\stage-mandy'
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          & .\vic-source\scripts\runtime\get-d3d12.ps1 -To (Join-Path $stage 'D3D12')
+          & .\vic-source\scripts\runtime\get-nvidia-sdks.ps1 -To (Join-Path $stage 'nvidia-sdk')
+          & .\vic-source\scripts\runtime\get-amd-fsr.ps1 -To (Join-Path $stage 'fidelityfx')
+          Copy-Item .\mandy\d3d12\target\release\leonida.exe (Join-Path $stage 'vic-mandy-leonida.exe')
+          Copy-Item .\mandy\LICENSE (Join-Path $stage 'MANDY-LICENSE.txt') -ErrorAction SilentlyContinue
+          @"
+          Mandy runtime package
+          =====================
+          Mandy source: https://github.com/$env:MANDY_REPO
+          Mandy commit: ${{ needs.prepare.outputs.mandy_sha }}
+          Built by Vic: ${{ needs.prepare.outputs.version }}
+          First start may translate shaders for several minutes.
+          "@ | Set-Content (Join-Path $stage 'RUNTIME-README.txt') -Encoding utf8
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'dist\vic-mandy-runtime.zip'
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+          $size = (Get-Item $zip).Length
+          if ($size -lt 50MB) { throw "Mandy archive is unexpectedly small: $size bytes" }
+          Write-Host ("Mandy archive: {0:N1} MB" -f ($size / 1MB))
+      - name: Upload release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-victory-mandy
+          path: dist/vic-mandy-runtime.zip
+          if-no-files-found: error
+
+
+  build-victory-darner:
+    name: Build Darner
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out Vic runtime scripts
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ needs.prepare.outputs.vic_commit }}
+          path: vic-source
+
+      - name: Clone Darner from Codeberg
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git clone --filter=blob:none --no-checkout "https://codeberg.org/$env:DARNER_REPO.git" darner
+          git -C darner fetch --depth 1 origin "${{ needs.prepare.outputs.darner_sha }}"
+          git -C darner checkout --detach FETCH_HEAD
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: darner
+
+      - name: Build Darner
+        working-directory: darner
+        run: cargo build --locked --release -p darner
+
+      - name: Smoke test Darner launcher
+        working-directory: darner
+        shell: pwsh
+        run: |
+          .\target\release\darner.exe play --help | Out-Host
+
+      - name: Bundle Darner runtime files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'dist\stage-darner'
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force $stage | Out-Null
+
+          & .\vic-source\scripts\runtime\get-nvidia-sdks.ps1 -To (Join-Path $stage 'nvidia-sdk')
+          & .\vic-source\scripts\runtime\get-amd-fsr.ps1 -To (Join-Path $stage 'fidelityfx')
+          & .\vic-source\scripts\runtime\get-d3d12.ps1 -To (Join-Path $stage 'D3D12')
+
+          Copy-Item .\darner\target\release\darner.exe (Join-Path $stage 'vic-darner.exe')
+          Copy-Item .\darner\LICENSE (Join-Path $stage 'DARNER-LICENSE.txt') -ErrorAction SilentlyContinue
+
+          @"
+          Darner runtime package
+          ======================
+          Includes the NVIDIA Streamline, AMD FidelityFX and Microsoft D3D12
+          runtime files required by Darner. Licences are stored beside DLLs.
+          Darner source: https://codeberg.org/$env:DARNER_REPO
+          Darner commit: ${{ needs.prepare.outputs.darner_sha }}
+          Built by Vic: ${{ needs.prepare.outputs.version }}
+          "@ | Set-Content (Join-Path $stage 'RUNTIME-README.txt') -Encoding utf8
+
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'dist\vic-darner-runtime.zip'
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+          $size = (Get-Item $zip).Length
+          if ($size -lt 50MB) { throw "Darner runtime archive is unexpectedly small: $size bytes" }
+          Write-Host ("Darner archive: {0:N1} MB" -f ($size / 1MB))
+
+      - name: Upload release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-victory-darner
+          path: dist/vic-darner-runtime.zip
+          if-no-files-found: error
+
+
+  publish-packages:
+    name: Publish branch packages
     needs:
       - prepare
-      - build
+      - build-victory-foxhound
+      - build-victory-revictory
+      - build-victory-amd-package
+      - build-victory-mandy
+      - build-victory-darner
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.packages_only == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Check out repository
+      - name: Check out source
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.vic_commit }}
 
-      - name: Download built assets
+      - name: Download package artifacts
         uses: actions/download-artifact@v4
         with:
           path: dist
-          pattern: vic-*
+          pattern: asset-victory-*
           merge-multiple: true
 
-      - name: Download previous catalogue
+      - name: Download previous package catalogue
         env:
           GH_TOKEN: ${{ github.token }}
-          PREV_TAG: ${{ needs.prepare.outputs.previous_tag }}
         run: |
           set -euo pipefail
-          if [ -n "$PREV_TAG" ]; then
-            mkdir -p previous
-            gh release download "$PREV_TAG" --pattern info.json --dir previous
+          mkdir -p previous
+          gh release download packages-info-dev --pattern packages.json --dir previous || true
+
+      - name: Build package catalogue
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          FINGERPRINT: ${{ needs.prepare.outputs.fingerprint }}
+          FOX_SHA: ${{ needs.prepare.outputs.fox_sha }}
+          REV_SHA: ${{ needs.prepare.outputs.rev_sha }}
+          VAMD_SHA: ${{ needs.prepare.outputs.vamd_sha }}
+          MANDY_SHA: ${{ needs.prepare.outputs.mandy_sha }}
+          DARNER_SHA: ${{ needs.prepare.outputs.darner_sha }}
+        run: |
+          set -euo pipefail
+          PREVIOUS_ARGS=()
+          if [ -f previous/packages.json ]; then
+            PREVIOUS_ARGS=(--previous previous/packages.json)
           fi
+          python scripts/package_catalog.py \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --channel dev \
+            --fingerprint "$FINGERPRINT" \
+            --output dist/packages.json \
+            --package release/victory-foxhound.json=dist/vic-foxhound-runtime.zip \
+            --package release/victory-revictory.json=dist/vic-revictory-runtime.zip \
+            --package release/victory-victory-amd.json=dist/vic-victory-amd-runtime.zip \
+            --package release/victory-mandy.json=dist/vic-mandy-runtime.zip \
+            --package release/victory-darner.json=dist/vic-darner-runtime.zip \
+            --source "foxhound=$FOX_SHA" \
+            --source "revictory=$REV_SHA" \
+            --source "victory-amd=$VAMD_SHA" \
+            --source "mandy=$MANDY_SHA" \
+            --source "darner=$DARNER_SHA" \
+            "${PREVIOUS_ARGS[@]}"
+          python -m json.tool dist/packages.json > /dev/null
 
-      - name: Generate info.json
-        run: |
-          set -euo pipefail
-          python scripts/release_info.py \
-            --version "${{ needs.prepare.outputs.version }}" \
-            --tag "${{ needs.prepare.outputs.tag }}" \
-            --asset windows-x86_64=dist/vic-windows-x86_64.exe \
-            --asset linux-x86_64=dist/vic-linux-x86_64 \
-            --asset macos-aarch64=dist/vic-macos-aarch64 \
-            --asset macos-x86_64=dist/vic-macos-x86_64 \
-            --previous previous/info.json \
-            --output dist/info.json
-          chmod +x dist/vic-linux-x86_64 dist/vic-macos-aarch64 dist/vic-macos-x86_64
-          python -m json.tool dist/info.json > /dev/null
-
-      - name: Create GitHub release
+      - name: Publish package assets
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.prepare.outputs.version }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          VIC_COMMIT: ${{ needs.prepare.outputs.vic_commit }}
         run: |
           set -euo pipefail
-          gh release create "$TAG" dist/* \
-            --target "$GITHUB_SHA" \
-            --title "Vic $VERSION" \
-            --notes "Automated Vic release ${VERSION}.
+          gh release create "$TAG" dist/*.zip \
+            --target "$VIC_COMMIT" \
+            --title "Victory packages ${VERSION}" \
+            --notes "Scheduled branch packages ${VERSION} from ${VIC_COMMIT}."
+          gh release upload packages-info-dev dist/packages.json --clobber
+          echo "Published package catalogue ${VERSION}"
 
-          Built from ${GITHUB_SHA}."
+  publish-dev:
+    name: Publish launcher
+    needs:
+      - prepare
+      - build-vic
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.packages_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.vic_commit }}
+
+      - name: Download Vic
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          name: asset-vic-windows-x86_64
+
+      - name: Build launcher catalogue
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          mv dist/vic-windows-x86_64.exe "dist/Vic-${TAG}-windows-x86_64.exe"
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          tag = os.environ["TAG"]
+          asset = f"Vic-{tag}-windows-x86_64.exe"
+          path = Path("dist") / asset
+          announcement = ""
+          if Path("announcement.txt").exists():
+              announcement = Path("announcement.txt").read_text(encoding="utf-8")
+          catalogue = {
+              "schema": 2,
+              "channel": "stable",
+              "announcement": announcement,
+              "launcher": {
+                  "version": version,
+                  "files": {
+                      "windows-x86_64": {
+                          "url": f"https://github.com/Shaun-Fong/GETAI/releases/download/{tag}/{asset}",
+                          "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                          "size": path.stat().st_size,
+                      }
+                  },
+              },
+          }
+          Path("dist/launcher.json").write_text(
+              json.dumps(catalogue, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
+          python -m json.tool dist/launcher.json > /dev/null
+          ls -lh dist
+
+      - name: Publish launcher release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VIC_COMMIT: ${{ needs.prepare.outputs.vic_commit }}
+        run: |
+          set -euo pipefail
+          ASSET="dist/Vic-${TAG}-windows-x86_64.exe"
+          gh release create "$TAG" "$ASSET" \
+            --target "$VIC_COMMIT" \
+            --title "Vic ${VERSION}" \
+            --notes "Manual launcher release ${VERSION} from ${VIC_COMMIT}."
+          gh release upload launcher-info-dev dist/launcher.json --clobber
+          echo "Published launcher v${VERSION}"
