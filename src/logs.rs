@@ -54,7 +54,7 @@ impl LogBook {
             3,
             LogLevel::Info,
             "CORE",
-            format!("已载入 {branch_count} 个 Victory 分支"),
+            format!("已载入 {branch_count} 个可用分支"),
         );
         book.push_at(
             2,
@@ -143,7 +143,7 @@ mod tests {
         assert!(book
             .entries()
             .iter()
-            .any(|entry| entry.message.contains("5 个 Victory 分支")));
+            .any(|entry| entry.message.contains("5 个可用分支")));
         assert!(book
             .entries()
             .iter()

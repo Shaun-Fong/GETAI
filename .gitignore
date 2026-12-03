@@ -1,4 +1,8 @@
 /target
+/vic-nvidia-victory.exe
+/vic-nvidia-build.log
+/check.log
+/info-test.json
 **/*.rs.bk
 __pycache__/
 *.pyc

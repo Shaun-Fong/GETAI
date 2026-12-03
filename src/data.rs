@@ -1,44 +1,70 @@
-//! Mock data for the UI preview. This module is intentionally free of any
-//! network or release logic; it only describes the shape the real data will
-//! eventually have.
+//! Data shown by the launcher. Everything here is built from the release
+//! catalogue; no demo branches or fake builds live in the UI anymore.
 
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+use chrono::{DateTime, FixedOffset};
 use egui::Color32;
+use serde::{Deserialize, Serialize};
+
+use crate::packages::{human_size, LaunchManifest, Package};
 
 #[derive(Clone, Debug)]
 pub struct Build {
-    pub date: &'static str,
-    pub time: &'static str,
-    pub version: &'static str,
-    pub commit: &'static str,
-    pub size: &'static str,
+    pub date: String,
+    pub time: String,
+    pub version: String,
+    pub commit: String,
+    pub size: String,
     pub downloaded: bool,
+    pub package: Package,
+    /// Parameter values saved for this exact package version.
+    pub values: BTreeMap<String, String>,
+    /// Executable found by the local scanner. `None` means use the package's
+    /// regular install location.
+    pub local_exe: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone, Debug)]
 pub struct LaunchSpec {
-    pub args: &'static [&'static str],
-    pub note: &'static str,
+    pub manifest: LaunchManifest,
+    pub values: BTreeMap<String, String>,
 }
 
 impl LaunchSpec {
+    pub fn new(manifest: LaunchManifest) -> Self {
+        let values = manifest.default_values();
+        Self { manifest, values }
+    }
+
     pub fn args_line(&self) -> String {
-        self.args.join("  ")
+        self.manifest.args(&self.values).join(" ")
     }
 
     pub fn has_args(&self) -> bool {
-        !self.args.is_empty()
+        !self.manifest.args(&self.values).is_empty()
+    }
+
+    pub fn note(&self) -> String {
+        self.manifest.note()
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct Branch {
-    pub owner: &'static str,
-    pub name: &'static str,
-    pub updated: &'static str,
-    pub updated_time: &'static str,
+    pub owner: String,
+    pub name: String,
+    pub updated: String,
+    pub updated_time: String,
     pub builds: Vec<Build>,
     pub launch: LaunchSpec,
     pub accent: Color32,
+    pub tags: Vec<String>,
+    pub archived: bool,
+    pub source_available: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,12 +73,86 @@ pub struct ActiveBuild {
     pub build: usize,
 }
 
-#[derive(Clone, Copy, Debug)]
+impl ActiveBuild {
+    pub fn resolve<'a>(&self, branches: &'a [Branch]) -> Option<(&'a Branch, &'a Build)> {
+        let branch = branches.get(self.branch)?;
+        Some((branch, branch.builds.get(self.build)?))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub check_updates: bool,
     pub auto_activate: bool,
     pub minimize_to_tray: bool,
     pub verbose_logs: bool,
+    /// Show unreviewed builds in the version list.
+    pub show_all_versions: bool,
+    /// Skip the pre-launch Windows Firewall check and rule installation.
+    pub disable_firewall_check: bool,
+    pub game_dir: String,
+    pub working_dir: String,
+    pub background: String,
+    /// Transparency of the single-color mask drawn over the background art.
+    /// 0.0 is a solid color, 1.0 leaves the art fully visible.
+    pub background_mask: f32,
+    pub font_scale: f32,
+    /// Per-branch cache overrides, keyed by package id. Empty/missing means
+    /// the default `packages/<owner_repo>/cache` directory.
+    pub cache_paths: BTreeMap<String, String>,
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        let path = settings_path();
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let path = settings_path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(text) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(path, text);
+        }
+    }
+}
+
+fn settings_path() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+            return PathBuf::from(base).join("Vic").join("vic-settings.json");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("Vic")
+                .join("vic-settings.json");
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(base) = std::env::var_os("XDG_CONFIG_HOME") {
+            return PathBuf::from(base).join("vic").join("vic-settings.json");
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home)
+                .join(".config")
+                .join("vic")
+                .join("vic-settings.json");
+        }
+    }
+    PathBuf::from("vic-settings.json")
 }
 
 impl Default for Settings {
@@ -62,310 +162,247 @@ impl Default for Settings {
             auto_activate: true,
             minimize_to_tray: false,
             verbose_logs: false,
+            show_all_versions: false,
+            disable_firewall_check: false,
+            game_dir: String::new(),
+            working_dir: default_working_dir(),
+            background: String::new(),
+            background_mask: 0.05,
+            font_scale: 1.2,
+            cache_paths: BTreeMap::new(),
         }
     }
 }
 
-pub fn branches() -> Vec<Branch> {
-    vec![
-        Branch {
-            owner: "ShaunFong",
-            name: "Victory",
-            updated: "2026-11-30",
-            updated_time: "14:22",
-            accent: Color32::from_rgb(0xF2, 0x55, 0x5F),
-            builds: vec![
-                Build {
-                    date: "2026-11-30",
-                    time: "14:22",
-                    version: "v2.8.1",
-                    commit: "9f3c1a7",
-                    size: "48.6 MB",
-                    downloaded: true,
-                },
-                Build {
-                    date: "2026-11-24",
-                    time: "09:10",
-                    version: "v2.8.0",
-                    commit: "428be02",
-                    size: "48.2 MB",
-                    downloaded: false,
-                },
-                Build {
-                    date: "2026-11-12",
-                    time: "21:36",
-                    version: "v2.7.9",
-                    commit: "d13c55e",
-                    size: "47.9 MB",
-                    downloaded: false,
-                },
-                Build {
-                    date: "2026-10-30",
-                    time: "18:05",
-                    version: "v2.7.8",
-                    commit: "6ab04f1",
-                    size: "47.4 MB",
-                    downloaded: false,
-                },
-                Build {
-                    date: "2026-10-18",
-                    time: "11:42",
-                    version: "v2.7.7",
-                    commit: "c9e1270",
-                    size: "47.1 MB",
-                    downloaded: false,
-                },
-            ],
-            launch: LaunchSpec {
-                args: &["--renderer=vulkan", "--skip-intro"],
-                note: "需要可用的 Vulkan 驱动；否则请改用 dx12。",
-            },
-        },
-        Branch {
-            owner: "AureliaDev",
-            name: "Victory",
-            updated: "2026-11-29",
-            updated_time: "20:48",
-            accent: Color32::from_rgb(0xD3, 0xAB, 0x68),
-            builds: vec![
-                Build {
-                    date: "2026-11-29",
-                    time: "20:48",
-                    version: "v3.0.0-rc2",
-                    commit: "be901c4",
-                    size: "51.8 MB",
-                    downloaded: true,
-                },
-                Build {
-                    date: "2026-11-21",
-                    time: "16:30",
-                    version: "v3.0.0-rc1",
-                    commit: "07cd2a9",
-                    size: "51.5 MB",
-                    downloaded: false,
-                },
-                Build {
-                    date: "2026-11-09",
-                    time: "12:04",
-                    version: "v3.0.0-beta3",
-                    commit: "a51b7dd",
-                    size: "50.9 MB",
-                    downloaded: false,
-                },
-                Build {
-                    date: "2026-10-27",
-                    time: "22:15",
-                    version: "v3.0.0-beta2",
-                    commit: "31f0b8e",
-                    size: "50.7 MB",
-                    downloaded: false,
-                },
-            ],
-            launch: LaunchSpec {
-                args: &["--experimental-ui", "--log-level=info"],
-                note: "实验分支，首次运行会生成默认配置。",
-            },
-        },
-        Branch {
-            owner: "Kiteworks",
-            name: "Victory",
-            updated: "2026-11-28",
-            updated_time: "08:15",
-            accent: Color32::from_rgb(0x62, 0xAB, 0xE8),
-            builds: vec![
-                Build {
-                    date: "2026-11-28",
-                    time: "08:15",
-                    version: "v2.6.4-hotfix",
-                    commit: "10d7ba5",
-                    size: "45.3 MB",
-                    downloaded: false,
-                },
-                Build {
-                    date: "2026-11-19",
-                    time: "17:40",
-                    version: "v2.6.3",
-                    commit: "6e02ac1",
-                    size: "45.0 MB",
-                    downloaded: true,
-                },
-                Build {
-                    date: "2026-11-03",
-                    time: "10:22",
-                    version: "v2.6.2",
-                    commit: "fa41c80",
-                    size: "44.8 MB",
-                    downloaded: false,
-                },
-                Build {
-                    date: "2026-10-21",
-                    time: "19:58",
-                    version: "v2.6.1",
-                    commit: "bc3a917",
-                    size: "44.6 MB",
-                    downloaded: false,
-                },
-            ],
-            launch: LaunchSpec {
-                args: &[],
-                note: "无需额外参数，可直接启动。",
-            },
-        },
-        Branch {
-            owner: "NekoForge",
-            name: "Victory",
-            updated: "2026-11-26",
-            updated_time: "23:07",
-            accent: Color32::from_rgb(0x99, 0x83, 0xEE),
-            builds: vec![
-                Build {
-                    date: "2026-11-26",
-                    time: "23:07",
-                    version: "v2.5.9-x64",
-                    commit: "c7241df",
-                    size: "46.1 MB",
-                    downloaded: false,
-                },
-                Build {
-                    date: "2026-11-14",
-                    time: "13:51",
-                    version: "v2.5.8-x64",
-                    commit: "82f3a06",
-                    size: "46.0 MB",
-                    downloaded: false,
-                },
-                Build {
-                    date: "2026-10-29",
-                    time: "07:44",
-                    version: "v2.5.7-x64",
-                    commit: "5d0b2ee",
-                    size: "45.7 MB",
-                    downloaded: true,
-                },
-            ],
-            launch: LaunchSpec {
-                args: &["--portable", "--no-updater"],
-                note: "便携模式，数据保存在程序目录。",
-            },
-        },
-        Branch {
-            owner: "ninefold",
-            name: "Victory",
-            updated: "2026-11-22",
-            updated_time: "11:38",
-            accent: Color32::from_rgb(0x63, 0xC9, 0x8C),
-            builds: vec![
-                Build {
-                    date: "2026-11-22",
-                    time: "11:38",
-                    version: "v2.8.0-ninefold.2",
-                    commit: "e90c6f4",
-                    size: "49.0 MB",
-                    downloaded: false,
-                },
-                Build {
-                    date: "2026-11-08",
-                    time: "15:20",
-                    version: "v2.8.0-ninefold.1",
-                    commit: "4b83e5a",
-                    size: "48.8 MB",
-                    downloaded: false,
-                },
-                Build {
-                    date: "2026-10-24",
-                    time: "09:12",
-                    version: "v2.7.9-ninefold.3",
-                    commit: "2fd7c18",
-                    size: "48.3 MB",
-                    downloaded: false,
-                },
-                Build {
-                    date: "2026-10-11",
-                    time: "20:33",
-                    version: "v2.7.9-ninefold.2",
-                    commit: "91a0d5c",
-                    size: "48.1 MB",
-                    downloaded: false,
-                },
-            ],
-            launch: LaunchSpec {
-                args: &["--renderer=opengl", "--safe-mode"],
-                note: "兼容旧显卡，固定使用 OpenGL 渲染器。",
-            },
-        },
-    ]
+fn default_working_dir() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        r"C:\Vic".to_owned()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::var("HOME")
+            .map(|home| format!("{home}/Vic"))
+            .unwrap_or_else(|_| "Vic".to_owned())
+    }
+}
+
+const ACCENTS: [Color32; 5] = [
+    Color32::from_rgb(0xF2, 0x55, 0x5F),
+    Color32::from_rgb(0xD3, 0xAB, 0x68),
+    Color32::from_rgb(0x62, 0xAB, 0xE8),
+    Color32::from_rgb(0x99, 0x83, 0xEE),
+    Color32::from_rgb(0x63, 0xC9, 0x8C),
+];
+
+fn accent_for(id: &str) -> Color32 {
+    let hash = id.bytes().fold(0_usize, |acc, byte| {
+        acc.wrapping_mul(31).wrapping_add(byte as usize)
+    });
+    ACCENTS[hash % ACCENTS.len()]
+}
+
+fn split_timestamp(value: &str) -> (String, String) {
+    let beijing = FixedOffset::east_opt(8 * 3600).expect("valid offset");
+    if let Ok(parsed) = DateTime::parse_from_rfc3339(value) {
+        let local = parsed.with_timezone(&beijing);
+        return (
+            local.format("%Y-%m-%d").to_string(),
+            local.format("%H:%M").to_string(),
+        );
+    }
+    let date = value
+        .split_once('T')
+        .map(|(date, _)| date)
+        .unwrap_or(value)
+        .to_owned();
+    let time = value
+        .split_once('T')
+        .and_then(|(_, rest)| rest.get(0..5))
+        .unwrap_or("--:--")
+        .to_owned();
+    (date, time)
+}
+
+pub fn branches_from_packages(packages: &[Package], working_dir: &Path) -> Vec<Branch> {
+    let mut order: Vec<String> = Vec::new();
+    let mut grouped: BTreeMap<String, Vec<Package>> = BTreeMap::new();
+    for package in packages
+        .iter()
+        .filter(|package| package.is_windows_package())
+    {
+        let mut package = package.clone();
+        if package.installed(working_dir) {
+            if let Some(template) = package.load_launch_template(working_dir) {
+                package.launch = template;
+            }
+        }
+        if !grouped.contains_key(&package.id) {
+            order.push(package.id.clone());
+        }
+        grouped.entry(package.id.clone()).or_default().push(package);
+    }
+
+    let mut branches = Vec::new();
+    for id in order {
+        let Some(mut group) = grouped.remove(&id) else {
+            continue;
+        };
+        group.sort_by(|a, b| {
+            b.built_at
+                .cmp(&a.built_at)
+                .then_with(|| b.version.cmp(&a.version))
+        });
+        let mut seen_versions = std::collections::HashSet::new();
+        group.retain(|package| seen_versions.insert(package.version.clone()));
+
+        let latest = &group[0];
+        let (latest_date, latest_time) = split_timestamp(&latest.built_at);
+        let mut tags = if latest.tags.is_empty() {
+            default_tags(&id)
+        } else {
+            latest.tags.clone()
+        };
+        if latest.archived {
+            tags.push("已归档".to_owned());
+        } else if !latest.source_available {
+            tags.push("源不可用".to_owned());
+        }
+        let accent = accent_for(&id);
+        let owner = latest.owner.clone();
+        let name = latest.name.clone();
+        let archived = latest.archived;
+        let source_available = latest.source_available;
+
+        let mut builds = Vec::new();
+        let mut latest_launch = None;
+        for package in group {
+            let (date, time) = split_timestamp(&package.built_at);
+            let commit = package.source_commit.chars().take(7).collect::<String>();
+            let size = package
+                .asset
+                .size
+                .map(human_size)
+                .unwrap_or_else(|| "—".to_owned());
+            let downloaded = package.installed(working_dir);
+            let mut package = package;
+            if downloaded {
+                if let Some(template) = package.load_launch_template(working_dir) {
+                    package.launch = template;
+                }
+            }
+            let mut launch = LaunchSpec::new(package.launch.clone());
+            if downloaded {
+                if let Some(config) = package.load_config(working_dir) {
+                    launch.values = config.values;
+                    launch.manifest.sanitize_values(&mut launch.values);
+                }
+            }
+            if latest_launch.is_none() {
+                latest_launch = Some(launch.clone());
+            }
+            builds.push(Build {
+                date,
+                time,
+                version: format!("v{}", package.version),
+                commit,
+                size,
+                downloaded,
+                package,
+                values: launch.values,
+                local_exe: None,
+            });
+        }
+
+        branches.push(Branch {
+            owner,
+            name,
+            updated: latest_date,
+            updated_time: latest_time,
+            builds,
+            launch: latest_launch.expect("group is non-empty"),
+            accent,
+            tags,
+            archived,
+            source_available,
+        });
+    }
+    branches
+}
+
+fn default_tags(id: &str) -> Vec<String> {
+    let tags: &[&str] = match id {
+        "revictory" | "victory-amd" => &["Win10", "Win11", "A卡"],
+        "mandy" => &["Win10", "Win11", "N卡"],
+        _ => &["Win10", "Win11", "N卡", "A卡"],
+    };
+    tags.iter().map(|tag| (*tag).to_owned()).collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     use super::*;
 
-    #[test]
-    fn demo_branches_are_complete_and_unique() {
-        let branches = branches();
-        assert!(branches.len() >= 3);
-
-        let mut names = HashSet::new();
-        for branch in &branches {
-            assert!(!branch.owner.is_empty());
-            assert!(!branch.name.is_empty());
-            assert!(names.insert((branch.owner, branch.name)));
-            assert!(!branch.updated.is_empty());
-            assert_time(&branch.updated_time);
-            assert!(branch.builds.len() >= 3);
-            assert!(!branch.launch.note.is_empty());
-            assert!(branch.accent.a() > 0);
-
-            let mut versions = HashSet::new();
-            for build in &branch.builds {
-                assert!(build.version.starts_with('v'));
-                assert!(versions.insert(build.version));
-                assert_eq!(build.commit.len(), 7);
-                assert!(build.commit.chars().all(|c| c.is_ascii_hexdigit()));
-                assert!(build.size.ends_with(" MB"));
-                assert_time(&build.time);
+    fn package() -> Package {
+        serde_json::from_value(serde_json::json!({
+            "id": "nvidia",
+            "name": "VIctory-NVIDIA",
+            "owner": "trustno1-coder",
+            "repo": "VIctory-NVIDIA",
+            "source_commit": "63b902fe1720a5188ee79d94a88c8de0470f6349",
+            "platform": "windows-x86_64",
+            "version": "2026.12.1.0-dev.1",
+            "built_at": "2026-12-01T15:00:00Z",
+            "asset": {
+                "url": "https://github.com/Shaun-Fong/GETAI/releases/download/dev/victory.exe",
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "size": 14499032
+            },
+            "launch": {
+                "executable": "victory.exe",
+                "game": {"label": "GTA VI", "file_name": "game_scarlett_master.exe"},
+                "base_args": ["play"],
+                "parameters": [
+                    {
+                        "id": "series",
+                        "label": "主机模式",
+                        "control": {"kind": "select", "default": "series-x", "choices": [
+                            {"label": "Series X", "value": "series-x"},
+                            {"label": "Series S", "value": "series-s"}
+                        ]},
+                        "apply": {"kind": "flag", "arg": "--series-s", "when": "series-s"}
+                    }
+                ],
+                "notes": ["F1 菜单可覆盖设置。"]
             }
-        }
-
-        assert_eq!(branches[0].builds[0].version, "v2.8.1");
-        assert!(branches[0].builds[0].downloaded);
-        assert!(branches
-            .iter()
-            .flat_map(|branch| &branch.builds)
-            .any(|build| build.downloaded));
+        }))
+        .unwrap()
     }
 
     #[test]
-    fn launch_specs_report_args_consistently() {
-        for branch in branches() {
-            let args = &branch.launch.args;
-            if args.is_empty() {
-                assert_eq!(branch.launch.args_line(), "");
-                assert!(!branch.launch.has_args());
-            } else {
-                assert_eq!(branch.launch.args_line(), args.join("  "));
-                assert!(branch.launch.has_args());
-            }
-        }
+    fn catalogue_builds_branch_and_build_rows() {
+        let branches = branches_from_packages(&[package()], Path::new("C:/Vic"));
+        assert_eq!(branches.len(), 1);
+        let branch = &branches[0];
+        assert_eq!(branch.owner, "trustno1-coder");
+        assert_eq!(branch.name, "VIctory-NVIDIA");
+        assert_eq!(branch.updated, "2026-12-01");
+        assert_eq!(branch.updated_time, "23:00");
+        assert_eq!(branch.builds.len(), 1);
+        assert_eq!(branch.builds[0].version, "v2026.12.1.0-dev.1");
+        assert_eq!(branch.builds[0].commit, "63b902f");
+        assert_eq!(branch.builds[0].size, "13.8 MB");
+        assert_eq!(branch.launch.args_line(), "play");
     }
 
     #[test]
-    fn default_settings_match_the_ui_defaults() {
-        let settings = Settings::default();
-        assert!(settings.check_updates);
-        assert!(settings.auto_activate);
-        assert!(!settings.minimize_to_tray);
-        assert!(!settings.verbose_logs);
-    }
-
-    fn assert_time(value: &str) {
-        let parts: Vec<_> = value.split(':').collect();
-        assert_eq!(parts.len(), 2, "invalid time: {value}");
-        assert_eq!(parts[0].len(), 2, "invalid hour: {value}");
-        assert_eq!(parts[1].len(), 2, "invalid minute: {value}");
-        assert!(parts[0].parse::<u8>().unwrap() < 24);
-        assert!(parts[1].parse::<u8>().unwrap() < 60);
+    fn launch_values_change_command_line() {
+        let branches = branches_from_packages(&[package()], Path::new("C:/Vic"));
+        let mut branch = branches[0].clone();
+        branch
+            .launch
+            .values
+            .insert("series".to_owned(), "series-s".to_owned());
+        assert_eq!(branch.launch.args_line(), "play --series-s");
     }
 }
