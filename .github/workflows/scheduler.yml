@@ -2,10 +2,11 @@ name: Scheduled branch packages
 
 # GitHub only runs scheduled workflows from the default branch. This dispatcher
 # starts only the package half of the release workflow; launcher releases are
-# manual or created by a version tag on the release branch.
+# manual or created by a version tag on the release branch. The release
+# workflow skips unchanged forks, so a tighter schedule is cheap.
 on:
   schedule:
-    - cron: "0 * * * *"
+    - cron: "*/10 * * * *"
   workflow_dispatch:
 
 permissions:
