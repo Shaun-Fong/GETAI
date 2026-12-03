@@ -304,12 +304,10 @@ jobs:
             artifact: vic-windows-x86_64.exe
             target: ""
             binary: target/release/vic.exe
-          # Linux and macOS builds are temporarily disabled. Re-enable these
-          # matrix entries (and the matching publish assets) when needed.
-          # - os: ubuntu-latest
-          #   artifact: vic-linux-x86_64
-          #   target: ""
-          #   binary: target/release/vic
+          - os: ubuntu-latest
+            artifact: vic-linux-x86_64
+            target: ""
+            binary: target/release/vic
           # macOS arm64 runners are not available to this account (they remain
           # queued until GitHub cancels them). Cross-compile the arm64 binary
           # from the working Intel macOS runner instead.
@@ -327,13 +325,14 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.vic_commit }}
 
-      # Linux GUI build dependencies are disabled together with the Linux job.
-      # - name: Install Linux GUI build dependencies
-      #   if: runner.os == 'Linux'
-      #   run: |
-      #     sudo apt-get update
-      #     sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-      #       libx11-dev libxcb1-dev libgl1-mesa-dev libudev-dev pkg-config
+      - name: Install Linux GUI build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxcb1-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libudev-dev pkg-config
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -842,7 +841,8 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: dist
-          name: asset-vic-windows-x86_64.exe
+          pattern: asset-vic-*
+          merge-multiple: true
 
       - name: Build launcher catalogue
         env:
@@ -852,6 +852,8 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           mv dist/vic-windows-x86_64.exe "dist/Vic-${TAG}-windows-x86_64.exe"
+          mv dist/vic-linux-x86_64 "dist/Vic-${TAG}-linux-x86_64"
+          chmod +x "dist/Vic-${TAG}-linux-x86_64"
           python - <<'PY'
           import hashlib
           import json
@@ -860,24 +862,28 @@ jobs:
 
           version = os.environ["VERSION"]
           tag = os.environ["TAG"]
-          asset = f"Vic-{tag}-windows-x86_64.exe"
-          path = Path("dist") / asset
+          assets = {
+              "windows-x86_64": f"Vic-{tag}-windows-x86_64.exe",
+              "linux-x86_64": f"Vic-{tag}-linux-x86_64",
+          }
           announcement = ""
           if Path("announcement.txt").exists():
               announcement = Path("announcement.txt").read_text(encoding="utf-8")
+          files = {}
+          for platform, asset in assets.items():
+              path = Path("dist") / asset
+              files[platform] = {
+                  "url": f"https://github.com/Shaun-Fong/GETAI/releases/download/{tag}/{asset}",
+                  "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                  "size": path.stat().st_size,
+              }
           catalogue = {
               "schema": 2,
               "channel": "stable",
               "announcement": announcement,
               "launcher": {
                   "version": version,
-                  "files": {
-                      "windows-x86_64": {
-                          "url": f"https://github.com/Shaun-Fong/GETAI/releases/download/{tag}/{asset}",
-                          "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-                          "size": path.stat().st_size,
-                      }
-                  },
+                  "files": files,
               },
           }
           Path("dist/launcher.json").write_text(
@@ -896,8 +902,9 @@ jobs:
           VIC_COMMIT: ${{ needs.prepare.outputs.vic_commit }}
         run: |
           set -euo pipefail
-          ASSET="dist/Vic-${TAG}-windows-x86_64.exe"
-          gh release create "$TAG" "$ASSET" \
+          gh release create "$TAG" \
+            "dist/Vic-${TAG}-windows-x86_64.exe" \
+            "dist/Vic-${TAG}-linux-x86_64" \
             --target "$VIC_COMMIT" \
             --title "Vic ${VERSION}" \
             --notes "Manual launcher release ${VERSION} from ${VIC_COMMIT}."
