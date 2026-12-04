@@ -322,12 +322,11 @@ pub fn branches_from_packages(packages: &[Package], working_dir: &Path) -> Vec<B
         } else {
             latest.tags.clone()
         };
-        // Both Darner upstreams are gone. Keep their builds for people who
-        // still have them installed, but never present them as active.
+        // The old TrustNo1-Coder fork is gone; keep its builds for people who
+        // still have them installed, but never present it as active. The
+        // TrustNo1 fork is maintained again on git.gtahub.st and stays active.
         let upstream_archived = id.eq_ignore_ascii_case("darner")
-            && (latest.owner.eq_ignore_ascii_case("TrustNo1-Coder")
-                || (latest.owner.eq_ignore_ascii_case("TrustNo1")
-                    && latest.repo.eq_ignore_ascii_case("Darner")));
+            && latest.owner.eq_ignore_ascii_case("TrustNo1-Coder");
         let archived = latest.archived || upstream_archived;
         let source_available = latest.source_available && !upstream_archived;
         if archived {
@@ -461,7 +460,7 @@ mod tests {
     }
 
     #[test]
-    fn darner_forks_are_separate_and_both_upstreams_are_archived() {
+    fn darner_forks_are_separate_and_only_the_old_fork_is_archived() {
         let mut old = package();
         old.id = "darner".to_owned();
         old.name = "Darner".to_owned();
@@ -477,8 +476,8 @@ mod tests {
         current.owner = "TrustNo1".to_owned();
         current.repo = "Darner".to_owned();
         current.version = "2026.12.3.29".to_owned();
-        current.source_url = "https://codefloe.com/TrustNo1/Darner".to_owned();
-        current.source_commit = "4db98e011d361da9ded0303a7beab6a1a47fc08f".to_owned();
+        current.source_url = "https://git.gtahub.st/TrustNo1/Darner".to_owned();
+        current.source_commit = "ad070f073168c893a0afb00e0cd5d2ad35309ae0".to_owned();
 
         let branches = branches_from_packages(&[old, current], Path::new("C:/Vic"));
         assert_eq!(branches.len(), 2);
@@ -496,13 +495,13 @@ mod tests {
             .iter()
             .find(|branch| branch.owner == "TrustNo1")
             .unwrap();
-        assert!(current.archived);
-        assert!(!current.source_available);
+        assert!(!current.archived);
+        assert!(current.source_available);
         assert_eq!(current.builds.len(), 1);
         assert_eq!(current.builds[0].version, "v2026.12.3.29");
         assert_eq!(
             current.builds[0].commit_url().as_deref(),
-            Some("https://codefloe.com/TrustNo1/Darner/commit/4db98e011d361da9ded0303a7beab6a1a47fc08f")
+            Some("https://git.gtahub.st/TrustNo1/Darner/commit/ad070f073168c893a0afb00e0cd5d2ad35309ae0")
         );
     }
 
