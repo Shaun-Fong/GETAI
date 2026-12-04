@@ -66,6 +66,11 @@ jobs:
       vamd_sha: ${{ steps.refs.outputs.vamd_sha }}
       mandy_sha: ${{ steps.refs.outputs.mandy_sha }}
       darner_sha: ${{ steps.refs.outputs.darner_sha }}
+      fox_build: ${{ steps.gate.outputs.fox_build }}
+      rev_build: ${{ steps.gate.outputs.rev_build }}
+      vamd_build: ${{ steps.gate.outputs.vamd_build }}
+      mandy_build: ${{ steps.gate.outputs.mandy_build }}
+      darner_build: ${{ steps.gate.outputs.darner_build }}
       vic_commit: ${{ steps.release.outputs.vic_commit }}
       previous_tag: ${{ steps.release.outputs.previous_tag }}
       prerelease: ${{ steps.release.outputs.prerelease }}
@@ -294,6 +299,31 @@ jobs:
           echo "Fingerprint: $FINGERPRINT_VALUE"
           echo "Vic source: $VIC_COMMIT"
 
+      - name: Skip packages already built from this commit
+        id: gate
+        env:
+          FORCE: ${{ inputs.force }}
+          FOX_SHA: ${{ steps.refs.outputs.fox_sha }}
+          REV_SHA: ${{ steps.refs.outputs.rev_sha }}
+          VAMD_SHA: ${{ steps.refs.outputs.vamd_sha }}
+          MANDY_SHA: ${{ steps.refs.outputs.mandy_sha }}
+          DARNER_SHA: ${{ steps.refs.outputs.darner_sha }}
+        run: |
+          set -euo pipefail
+          FORCE_ARGS=()
+          if [ "$FORCE" = "true" ]; then
+            FORCE_ARGS=(--force)
+          fi
+          python scripts/package_gate.py \
+            --previous previous/packages.json \
+            --output "$GITHUB_OUTPUT" \
+            "${FORCE_ARGS[@]}" \
+            --package "foxhound=$FOX_REPO=$FOX_SHA" \
+            --package "revictory=$REV_REPO=$REV_SHA" \
+            --package "victory-amd=$VAMD_REPO=$VAMD_SHA" \
+            --package "mandy=$MANDY_REPO=$MANDY_SHA" \
+            --package "darner=$DARNER_REPO=$DARNER_SHA"
+
   build-vic:
     name: Build Vic (${{ matrix.artifact }})
     needs: prepare
@@ -376,7 +406,7 @@ jobs:
   build-victory-foxhound:
     name: Build Foxhound
     needs: prepare
-    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true' && needs.prepare.outputs.fox_sha != ''
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true' && needs.prepare.outputs.fox_sha != '' && needs.prepare.outputs.fox_build == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -457,7 +487,7 @@ jobs:
   build-victory-revictory:
     name: Build ReVIctory
     needs: prepare
-    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true' && needs.prepare.outputs.rev_sha != ''
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true' && needs.prepare.outputs.rev_sha != '' && needs.prepare.outputs.rev_build == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -523,7 +553,7 @@ jobs:
   build-victory-amd-package:
     name: Build victory-amd
     needs: prepare
-    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true' && needs.prepare.outputs.vamd_sha != ''
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true' && needs.prepare.outputs.vamd_sha != '' && needs.prepare.outputs.vamd_build == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -589,7 +619,7 @@ jobs:
   build-victory-mandy:
     name: Build Mandy
     needs: prepare
-    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true' && needs.prepare.outputs.mandy_sha != ''
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true' && needs.prepare.outputs.mandy_sha != '' && needs.prepare.outputs.mandy_build == 'true'
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -658,7 +688,7 @@ jobs:
   build-victory-darner:
     name: Build Darner
     needs: prepare
-    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true' && needs.prepare.outputs.darner_sha != ''
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true' && needs.prepare.outputs.darner_sha != '' && needs.prepare.outputs.darner_build == 'true'
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
