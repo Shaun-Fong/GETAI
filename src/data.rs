@@ -325,8 +325,13 @@ pub fn branches_from_packages(packages: &[Package], working_dir: &Path) -> Vec<B
         // The old TrustNo1-Coder fork is gone; keep its builds for people who
         // still have them installed, but never present it as active. The
         // TrustNo1 fork is maintained again on git.gtahub.st and stays active.
-        let upstream_archived = id.eq_ignore_ascii_case("darner")
-            && latest.owner.eq_ignore_ascii_case("TrustNo1-Coder");
+        // Mandy's ProjectLeonida source was removed by a DMCA takedown. Its
+        // historical builds remain visible, but the branch is archived.
+        let upstream_archived = (id.eq_ignore_ascii_case("darner")
+            && latest.owner.eq_ignore_ascii_case("TrustNo1-Coder"))
+            || (id.eq_ignore_ascii_case("mandy")
+                && latest.owner.eq_ignore_ascii_case("ProjectLeonida")
+                && latest.repo.eq_ignore_ascii_case("mandy"));
         let archived = latest.archived || upstream_archived;
         let source_available = latest.source_available && !upstream_archived;
         if archived {
@@ -502,6 +507,28 @@ mod tests {
         assert_eq!(
             current.builds[0].commit_url().as_deref(),
             Some("https://git.gtahub.st/TrustNo1/Darner/commit/ad070f073168c893a0afb00e0cd5d2ad35309ae0")
+        );
+    }
+
+    #[test]
+    fn mandy_is_archived_after_source_takedown() {
+        let mut mandy = package();
+        mandy.id = "mandy".to_owned();
+        mandy.name = "Mandy".to_owned();
+        mandy.owner = "ProjectLeonida".to_owned();
+        mandy.repo = "mandy".to_owned();
+        mandy.source_url = "https://github.com/ProjectLeonida/mandy".to_owned();
+        mandy.version = "2026.12.4.37".to_owned();
+
+        let branches = branches_from_packages(&[mandy], Path::new("C:/Vic"));
+        assert_eq!(branches.len(), 1);
+        let branch = &branches[0];
+        assert!(branch.archived);
+        assert!(!branch.source_available);
+        assert!(branch.tags.iter().any(|tag| tag == "已归档"));
+        assert_eq!(
+            branch.repository_url(),
+            "https://github.com/ProjectLeonida/mandy"
         );
     }
 
