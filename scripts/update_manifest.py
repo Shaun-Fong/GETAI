@@ -84,15 +84,15 @@ def load_previous(path: Path) -> dict[str, Any]:
 def merge_packages(
     previous: list[dict[str, Any]], additions: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Keep one package entry per fork source revision.
+    """Keep the history of every successfully built package version.
 
-    Every dev release stamps all packages with that release's version number.
-    If a fork commit has not changed, rebuilding it would otherwise create a
-    fake new package version. Packages with the same id + source commit are
-    therefore collapsed to the newest build; packages whose source commit
-    changes continue to accumulate as real history.
+    Every dev build stamps all packages with that run's version number. The same
+    source commit can still be rebuilt (for example when another fork changed
+    or its spec was updated), and that build must remain available for rollback.
+    Entries are therefore identified by package id, fork repository and version;
+    only an exact duplicate build is collapsed.
     """
-    merged: dict[tuple[str, str], dict[str, Any]] = {}
+    merged: dict[tuple[str, str, str, str], dict[str, Any]] = {}
 
     def add(entry: dict[str, Any], source: str) -> None:
         if not isinstance(entry, dict):
@@ -105,13 +105,9 @@ def merge_packages(
             raise ValueError(f"package {package_id} from {source} is missing a version")
         version = package_version(version)
         entry = {**entry, "version": version}
-        source_commit = entry.get("source_commit")
-        if not isinstance(source_commit, str) or not source_commit.strip():
-            # Older manifests may lack a source commit. Do not collapse those
-            # entries by accident; retain their version-based identity.
-            identity = (package_id.strip(), f"version:{version.strip()}")
-        else:
-            identity = (package_id.strip(), f"commit:{source_commit.strip()}")
+        owner = str(entry.get("owner") or "").strip().lower()
+        repo = str(entry.get("repo") or "").strip().lower()
+        identity = (package_id.strip(), owner, repo, version.strip())
         rank = (
             str(entry.get("built_at") or ""),
             str(entry.get("version") or ""),
