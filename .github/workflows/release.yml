@@ -47,7 +47,7 @@ env:
   MANDY_BRANCH: main
   DARNER_REPO: TrustNo1/Darner
   DARNER_BRANCH: main
-  DARNER_HOST: codefloe.com
+  DARNER_HOST: git.gtahub.st
   VIC_DEV_BRANCH: dev
 
 jobs:
@@ -155,18 +155,22 @@ jobs:
             echo "Launcher release: skipping fork source resolution"
           else
             export GIT_TERMINAL_PROMPT=0
-            FOX_SHA=$(git ls-remote "https://github.com/${FOX_REPO}.git" "refs/heads/${FOX_BRANCH}" | cut -f1 || true)
-            REV_SHA=$(git ls-remote "https://github.com/${REV_REPO}.git" "refs/heads/${REV_BRANCH}" | cut -f1 || true)
+            FOX_SHA=$(git ls-remote "https://github.com/${FOX_REPO}.git" "refs/heads/${FOX_BRANCH}" 2>/dev/null | cut -f1 || true)
+            REV_SHA=$(git ls-remote "https://github.com/${REV_REPO}.git" "refs/heads/${REV_BRANCH}" 2>/dev/null | cut -f1 || true)
             VAMD_SHA="edddc19439146ba9d255eeb431e6ad40ec840dd3"
-            MANDY_SHA=$(git ls-remote "https://github.com/${MANDY_REPO}.git" "refs/heads/${MANDY_BRANCH}" | cut -f1 || true)
+            if ! git ls-remote "https://github.com/${VAMD_REPO}.git" "refs/heads/${VAMD_BRANCH}" >/dev/null 2>&1; then
+              VAMD_SHA=""
+            fi
+            MANDY_SHA=$(git ls-remote "https://github.com/${MANDY_REPO}.git" "refs/heads/${MANDY_BRANCH}" 2>/dev/null | cut -f1 || true)
             DARNER_SHA=$(git ls-remote "https://${DARNER_HOST}/${DARNER_REPO}.git" "refs/heads/${DARNER_BRANCH}" 2>/dev/null | cut -f1 || true)
-            if [ -z "$DEV_SHA" ] || [ -z "$FOX_SHA" ] || [ -z "$REV_SHA" ] || [ -z "$VAMD_SHA" ] || [ -z "$MANDY_SHA" ]; then
-              echo "::error::Could not resolve required source commits"
-              exit 1
-            fi
-            if [ -z "$DARNER_SHA" ]; then
-              echo "::warning::Darner source is unavailable; keeping the previous Darner package entry"
-            fi
+            # A single unavailable fork must not block the other packages. An
+            # empty SHA makes its build job skip; publish-packages preserves
+            # that package's previous catalogue entry.
+            [ -n "$FOX_SHA" ] || echo "::warning::Foxhound source is unavailable (403/404); skipping this package"
+            [ -n "$REV_SHA" ] || echo "::warning::ReVIctory source is unavailable (403/404); skipping this package"
+            [ -n "$VAMD_SHA" ] || echo "::warning::victory-amd source is unavailable (403/404); skipping this package"
+            [ -n "$MANDY_SHA" ] || echo "::warning::Mandy source is unavailable (403/404); skipping this package"
+            [ -n "$DARNER_SHA" ] || echo "::warning::Darner source is unavailable (403/404); skipping this package"
           fi
           printf 'dev_sha=%s\n' "$DEV_SHA" >> "$GITHUB_OUTPUT"
           printf 'fox_sha=%s\n' "$FOX_SHA" >> "$GITHUB_OUTPUT"
@@ -372,7 +376,7 @@ jobs:
   build-victory-foxhound:
     name: Build Foxhound
     needs: prepare
-    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true'
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true' && needs.prepare.outputs.fox_sha != ''
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -453,7 +457,7 @@ jobs:
   build-victory-revictory:
     name: Build ReVIctory
     needs: prepare
-    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true'
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true' && needs.prepare.outputs.rev_sha != ''
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -519,7 +523,7 @@ jobs:
   build-victory-amd-package:
     name: Build victory-amd
     needs: prepare
-    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true'
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true' && needs.prepare.outputs.vamd_sha != ''
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -585,7 +589,7 @@ jobs:
   build-victory-mandy:
     name: Build Mandy
     needs: prepare
-    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true'
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true' && needs.prepare.outputs.mandy_sha != ''
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -665,7 +669,7 @@ jobs:
           ref: ${{ needs.prepare.outputs.vic_commit }}
           path: vic-source
 
-      - name: Clone Darner from Codefloe
+      - name: Clone Darner from git.gtahub.st
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -740,7 +744,7 @@ jobs:
       - build-victory-amd-package
       - build-victory-mandy
       - build-victory-darner
-    if: always() && needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.packages_only == 'true' && needs.build-victory-foxhound.result == 'success' && needs.build-victory-revictory.result == 'success' && needs.build-victory-amd-package.result == 'success' && needs.build-victory-mandy.result == 'success' && (needs.build-victory-darner.result == 'success' || needs.build-victory-darner.result == 'skipped')
+    if: always() && needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.packages_only == 'true' && needs.build-victory-foxhound.result != 'cancelled' && needs.build-victory-revictory.result != 'cancelled' && needs.build-victory-amd-package.result != 'cancelled' && needs.build-victory-mandy.result != 'cancelled' && needs.build-victory-darner.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -751,6 +755,7 @@ jobs:
 
       - name: Download package artifacts
         uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
           path: dist
           pattern: asset-victory-*
@@ -765,6 +770,7 @@ jobs:
           gh release download packages-info-dev --pattern packages.json --dir previous || true
 
       - name: Build package catalogue
+        id: catalog
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           TAG: ${{ needs.prepare.outputs.tag }}
@@ -776,27 +782,37 @@ jobs:
           DARNER_SHA: ${{ needs.prepare.outputs.darner_sha }}
         run: |
           set -euo pipefail
+          mkdir -p dist
           PREVIOUS_ARGS=()
           if [ -f previous/packages.json ]; then
             PREVIOUS_ARGS=(--previous previous/packages.json)
           fi
-          PACKAGE_ARGS=(
-            --package release/victory-foxhound.json=dist/vic-foxhound-runtime.zip
-            --package release/victory-revictory.json=dist/vic-revictory-runtime.zip
-            --package release/victory-victory-amd.json=dist/vic-victory-amd-runtime.zip
-            --package release/victory-mandy.json=dist/vic-mandy-runtime.zip
-            --source "foxhound=$FOX_SHA"
-            --source "revictory=$REV_SHA"
-            --source "victory-amd=$VAMD_SHA"
-            --source "mandy=$MANDY_SHA"
-          )
-          if [ -f dist/vic-darner-runtime.zip ]; then
-            PACKAGE_ARGS+=(
-              --package release/victory-darner.json=dist/vic-darner-runtime.zip
-              --source "darner=$DARNER_SHA"
-            )
-          else
-            echo "Darner source unavailable; preserving its previous catalogue entry"
+          PACKAGE_ARGS=()
+          PACKAGE_COUNT=0
+          add_package() {
+            spec="$1"
+            zip="$2"
+            source_id="$3"
+            sha="$4"
+            if [ -f "$zip" ] && [ -n "$sha" ]; then
+              PACKAGE_ARGS+=(
+                --package "$spec=$zip"
+                --source "$source_id=$sha"
+              )
+              PACKAGE_COUNT=$((PACKAGE_COUNT + 1))
+            else
+              echo "Skipping $source_id: artifact or source unavailable; preserving its previous catalogue entry"
+            fi
+          }
+          add_package release/victory-foxhound.json dist/vic-foxhound-runtime.zip foxhound "$FOX_SHA"
+          add_package release/victory-revictory.json dist/vic-revictory-runtime.zip revictory "$REV_SHA"
+          add_package release/victory-victory-amd.json dist/vic-victory-amd-runtime.zip victory-amd "$VAMD_SHA"
+          add_package release/victory-mandy.json dist/vic-mandy-runtime.zip mandy "$MANDY_SHA"
+          add_package release/victory-darner.json dist/vic-darner-runtime.zip darner "$DARNER_SHA"
+          if [ "$PACKAGE_COUNT" -eq 0 ]; then
+            echo "No package sources available; nothing to publish"
+            echo "has_packages=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           python scripts/package_catalog.py \
             --version "$VERSION" \
@@ -807,8 +823,10 @@ jobs:
             "${PACKAGE_ARGS[@]}" \
             "${PREVIOUS_ARGS[@]}"
           python -m json.tool dist/packages.json > /dev/null
+          echo "has_packages=true" >> "$GITHUB_OUTPUT"
 
       - name: Publish package assets
+        if: steps.catalog.outputs.has_packages == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.prepare.outputs.version }}
