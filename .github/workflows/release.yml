@@ -548,6 +548,7 @@ jobs:
 
           & .\vic-source\scripts\runtime\get-nvidia-sdks.ps1 -To (Join-Path $stage 'nvidia-sdk')
           & .\vic-source\scripts\runtime\get-d3d12.ps1 -To (Join-Path $stage 'D3D12')
+          & .\vic-source\scripts\runtime\get-dxc.ps1 -To $stage
 
           Copy-Item .\arbor\target\release\victory.exe (Join-Path $stage 'vic-arbor-victory.exe')
           Copy-Item .\arbor\LICENSE (Join-Path $stage 'ARBOR-LICENSE.txt') -ErrorAction SilentlyContinue
@@ -555,8 +556,9 @@ jobs:
           @"
           Arbor-mix runtime package
           ========================
-          Includes the NVIDIA Streamline and Microsoft D3D12 runtime files
-          required by Arbor-mix. Their licence files are stored beside the DLLs.
+          Includes the NVIDIA Streamline, Microsoft D3D12 and DirectXShaderCompiler
+          runtime files required by Arbor-mix. Their licence files are stored beside
+          the DLLs.
           Arbor-mix source: https://github.com/$env:ARBOR_REPO
           Arbor-mix commit: ${{ needs.prepare.outputs.arbor_sha }}
           Built by Vic: ${{ needs.prepare.outputs.version }}
