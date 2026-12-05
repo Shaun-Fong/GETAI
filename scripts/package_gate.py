@@ -16,6 +16,7 @@ from typing import Any
 
 OUTPUT_KEYS = {
     "foxhound": "fox_build",
+    "arbor": "arbor_build",
     "revictory": "rev_build",
     "victory-amd": "vamd_build",
     "mandy": "mandy_build",
