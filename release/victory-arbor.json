@@ -25,18 +25,46 @@
       "file_name": "game_scarlett_master.exe"
     },
     "base_args": [
-      "play"
+      "run",
+      "--console",
+      "series-s",
+      "--execute"
     ],
     "env": {
+      "VICTORY_AMBIENT_AIR": "1.5",
+      "VICTORY_CACHE_DIR": "{localappdata}\\VIctory\\cache-pareto",
+      "VICTORY_TEXTURE_NO_WAIT": "1",
+      "VICTORY_RELAY": "2",
+      "VICTORY_WIDE_BACK": "1",
+      "VICTORY_CARD_REHASH_RUNS": "1",
+      "VICTORY_JOIN_COPIES": "1",
+      "VICTORY_INDIRECT_WINDOW": "1",
+      "VICTORY_RELAY_COPY": "1",
+      "VICTORY_CARD_STEPS": "2",
+      "VICTORY_INDIRECT_BATCH": "2",
+      "VICTORY_MAP_THREADS": "1",
+      "VICTORY_CARD_AWAKE": "1",
+      "VICTORY_SHOW_AFTER": "1",
+      "VICTORY_AMBIENT": "0.8",
+      "VICTORY_THIN": "1",
+      "VICTORY_JOIN_PARTS": "8",
+      "VICTORY_UPLOAD_AHEAD": "1",
+      "VICTORY_LEVELS_ON_DEMAND": "1",
+      "VICTORY_CARD_BUFFERS_MIN_KB": "64",
+      "VICTORY_LOG": "warn",
+      "VICTORY_TITLE_PRIORITIES": "0",
+      "VICTORY_D3D12_DRED": "light",
+      "VICTORY_SKIP_PIPELINES": "none",
       "VICTORY_DPI_AWARE": "1",
       "VICTORY_PANEL": "1",
       "VICTORY_STREAMLINE_DIR": "{package}/nvidia-sdk/Streamline/bin/x64"
     },
     "parameters": [],
     "notes": [
+      "默认使用 Arbor 官方 run 参数，并启用其推荐的环境变量。",
       "F1 可打开 Arbor 的运行时设置；F3 可切换左上角统计信息。",
       "首次启动会预编译管线，可能需要较长时间。",
-      "NVIDIA DLSS / Streamline 运行库已随包附带。"
+      "NVIDIA DLSS / Streamline 运行库与 DX 编译器运行库已随包附带。"
     ]
   }
 }
