@@ -327,11 +327,15 @@ pub fn branches_from_packages(packages: &[Package], working_dir: &Path) -> Vec<B
         // TrustNo1 fork is maintained again on git.gtahub.st and stays active.
         // Mandy's ProjectLeonida source was removed by a DMCA takedown. Its
         // historical builds remain visible, but the branch is archived.
+        // Foxhound and victory-amd are no longer maintained as build sources;
+        // keep their history available and mark both archived.
         let upstream_archived = (id.eq_ignore_ascii_case("darner")
             && latest.owner.eq_ignore_ascii_case("TrustNo1-Coder"))
             || (id.eq_ignore_ascii_case("mandy")
                 && latest.owner.eq_ignore_ascii_case("ProjectLeonida")
-                && latest.repo.eq_ignore_ascii_case("mandy"));
+                && latest.repo.eq_ignore_ascii_case("mandy"))
+            || id.eq_ignore_ascii_case("foxhound")
+            || id.eq_ignore_ascii_case("victory-amd");
         let archived = latest.archived || upstream_archived;
         let source_available = latest.source_available && !upstream_archived;
         if archived {
@@ -403,6 +407,7 @@ fn default_tags(id: &str) -> Vec<String> {
     let tags: &[&str] = match id {
         "revictory" | "victory-amd" => &["Win10", "Win11", "A卡"],
         "mandy" => &["Win10", "Win11", "N卡"],
+        "arbor" => &["Win10", "Win11", "N卡"],
         _ => &["Win10", "Win11", "N卡", "A卡"],
     };
     tags.iter().map(|tag| (*tag).to_owned()).collect()
@@ -529,6 +534,40 @@ mod tests {
         assert_eq!(
             branch.repository_url(),
             "https://github.com/ProjectLeonida/mandy"
+        );
+    }
+
+    #[test]
+    fn foxhound_and_amd_are_archived_but_keep_history() {
+        let mut foxhound = package();
+        foxhound.id = "foxhound".to_owned();
+        foxhound.name = "Foxhound".to_owned();
+        foxhound.owner = "readmet3xt-lab".to_owned();
+        foxhound.repo = "foxhound".to_owned();
+        foxhound.version = "2026.12.4.41".to_owned();
+
+        let mut amd = package();
+        amd.id = "victory-amd".to_owned();
+        amd.name = "victory-amd".to_owned();
+        amd.owner = "eikkapine".to_owned();
+        amd.repo = "victory-amd".to_owned();
+        amd.version = "2026.12.4.41".to_owned();
+
+        let branches = branches_from_packages(&[foxhound, amd], Path::new("C:/Vic"));
+        assert_eq!(branches.len(), 2);
+        for branch in &branches {
+            assert!(branch.archived, "{} should be archived", branch.key());
+            assert!(!branch.source_available);
+            assert!(branch.tags.iter().any(|tag| tag == "已归档"));
+            assert_eq!(branch.builds.len(), 1);
+        }
+    }
+
+    #[test]
+    fn arbor_defaults_to_nvidia_tag() {
+        assert_eq!(
+            default_tags("arbor"),
+            vec!["Win10".to_owned(), "Win11".to_owned(), "N卡".to_owned()]
         );
     }
 

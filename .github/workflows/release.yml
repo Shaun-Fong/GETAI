@@ -39,6 +39,8 @@ env:
   NV_BRANCH: main
   FOX_REPO: readmet3xt-lab/foxhound
   FOX_BRANCH: main
+  ARBOR_REPO: 0Arbor0/Arbor-mix
+  ARBOR_BRANCH: main
   REV_REPO: ReTerryDavis/ReVIctory
   REV_BRANCH: main
   VAMD_REPO: eikkapine/victory-amd
@@ -62,11 +64,13 @@ jobs:
       fingerprint: ${{ steps.release.outputs.fingerprint }}
       source_commit: ${{ steps.release.outputs.source_commit }}
       fox_sha: ${{ steps.refs.outputs.fox_sha }}
+      arbor_sha: ${{ steps.refs.outputs.arbor_sha }}
       rev_sha: ${{ steps.refs.outputs.rev_sha }}
       vamd_sha: ${{ steps.refs.outputs.vamd_sha }}
       mandy_sha: ${{ steps.refs.outputs.mandy_sha }}
       darner_sha: ${{ steps.refs.outputs.darner_sha }}
       fox_build: ${{ steps.gate.outputs.fox_build }}
+      arbor_build: ${{ steps.gate.outputs.arbor_build }}
       rev_build: ${{ steps.gate.outputs.rev_build }}
       vamd_build: ${{ steps.gate.outputs.vamd_build }}
       mandy_build: ${{ steps.gate.outputs.mandy_build }}
@@ -153,6 +157,7 @@ jobs:
           if [ "$PACKAGES_ONLY" != "true" ]; then
             # A launcher release only needs Vic. Fork outages must never block it.
             FOX_SHA=""
+            ARBOR_SHA=""
             REV_SHA=""
             VAMD_SHA=""
             MANDY_SHA=""
@@ -161,6 +166,7 @@ jobs:
           else
             export GIT_TERMINAL_PROMPT=0
             FOX_SHA=$(git ls-remote "https://github.com/${FOX_REPO}.git" "refs/heads/${FOX_BRANCH}" 2>/dev/null | cut -f1 || true)
+            ARBOR_SHA=$(git ls-remote "https://github.com/${ARBOR_REPO}.git" "refs/heads/${ARBOR_BRANCH}" 2>/dev/null | cut -f1 || true)
             REV_SHA=$(git ls-remote "https://github.com/${REV_REPO}.git" "refs/heads/${REV_BRANCH}" 2>/dev/null | cut -f1 || true)
             VAMD_SHA="edddc19439146ba9d255eeb431e6ad40ec840dd3"
             if ! git ls-remote "https://github.com/${VAMD_REPO}.git" "refs/heads/${VAMD_BRANCH}" >/dev/null 2>&1; then
@@ -172,6 +178,7 @@ jobs:
             # empty SHA makes its build job skip; publish-packages preserves
             # that package's previous catalogue entry.
             [ -n "$FOX_SHA" ] || echo "::warning::Foxhound source is unavailable (403/404); skipping this package"
+            [ -n "$ARBOR_SHA" ] || echo "::warning::Arbor-mix source is unavailable (403/404); skipping this package"
             [ -n "$REV_SHA" ] || echo "::warning::ReVIctory source is unavailable (403/404); skipping this package"
             [ -n "$VAMD_SHA" ] || echo "::warning::victory-amd source is unavailable (403/404); skipping this package"
             [ -n "$MANDY_SHA" ] || echo "::warning::Mandy source is unavailable (403/404); skipping this package"
@@ -179,12 +186,14 @@ jobs:
           fi
           printf 'dev_sha=%s\n' "$DEV_SHA" >> "$GITHUB_OUTPUT"
           printf 'fox_sha=%s\n' "$FOX_SHA" >> "$GITHUB_OUTPUT"
+          printf 'arbor_sha=%s\n' "$ARBOR_SHA" >> "$GITHUB_OUTPUT"
           printf 'rev_sha=%s\n' "$REV_SHA" >> "$GITHUB_OUTPUT"
           printf 'vamd_sha=%s\n' "$VAMD_SHA" >> "$GITHUB_OUTPUT"
           printf 'mandy_sha=%s\n' "$MANDY_SHA" >> "$GITHUB_OUTPUT"
           printf 'darner_sha=%s\n' "$DARNER_SHA" >> "$GITHUB_OUTPUT"
           echo "Vic dev: $DEV_SHA"
           echo "Foxhound: $FOX_SHA"
+          echo "Arbor-mix: $ARBOR_SHA"
           echo "ReVIctory: $REV_SHA"
           echo "victory-amd: $VAMD_SHA"
           echo "Mandy: $MANDY_SHA"
@@ -212,6 +221,7 @@ jobs:
           LAUNCHER_VERSION: ${{ inputs.launcher_version }}
           DEV_SHA: ${{ steps.refs.outputs.dev_sha }}
           FOX_SHA: ${{ steps.refs.outputs.fox_sha }}
+          ARBOR_SHA: ${{ steps.refs.outputs.arbor_sha }}
           REV_SHA: ${{ steps.refs.outputs.rev_sha }}
           VAMD_SHA: ${{ steps.refs.outputs.vamd_sha }}
           MANDY_SHA: ${{ steps.refs.outputs.mandy_sha }}
@@ -233,6 +243,7 @@ jobs:
 
           SPEC_NV=$(sha256sum release/victory-nvidia.json | cut -d' ' -f1)
           SPEC_FOX=$(sha256sum release/victory-foxhound.json | cut -d' ' -f1)
+          SPEC_ARBOR=$(sha256sum release/victory-arbor.json | cut -d' ' -f1)
           SPEC_REV=$(sha256sum release/victory-revictory.json | cut -d' ' -f1)
           SPEC_VAMD=$(sha256sum release/victory-victory-amd.json | cut -d' ' -f1)
           SPEC_MANDY=$(sha256sum release/victory-mandy.json | cut -d' ' -f1)
@@ -240,7 +251,7 @@ jobs:
           SCRIPT_HASH=$(cat scripts/update_manifest.py scripts/release_info.py scripts/package_catalog.py Cargo.lock | sha256sum | cut -d' ' -f1)
           # Vic changes should not rebuild fork packages. Include only fork
           # revisions, package specs and the packaging scripts.
-          FINGERPRINT=$(printf '%s\n' "$FOX_SHA" "$REV_SHA" "$VAMD_SHA" "$MANDY_SHA" "$DARNER_SHA" "$SPEC_NV" "$SPEC_FOX" "$SPEC_REV" "$SPEC_VAMD" "$SPEC_MANDY" "$SPEC_DARNER" "$SCRIPT_HASH" | sha256sum | cut -d' ' -f1)
+          FINGERPRINT=$(printf '%s\n' "$FOX_SHA" "$ARBOR_SHA" "$REV_SHA" "$VAMD_SHA" "$MANDY_SHA" "$DARNER_SHA" "$SPEC_NV" "$SPEC_FOX" "$SPEC_ARBOR" "$SPEC_REV" "$SPEC_VAMD" "$SPEC_MANDY" "$SPEC_DARNER" "$SCRIPT_HASH" | sha256sum | cut -d' ' -f1)
           CHANNEL="dev"
           PRERELEASE="false"
           SOURCE_COMMIT=""
@@ -304,6 +315,7 @@ jobs:
         env:
           FORCE: ${{ inputs.force }}
           FOX_SHA: ${{ steps.refs.outputs.fox_sha }}
+          ARBOR_SHA: ${{ steps.refs.outputs.arbor_sha }}
           REV_SHA: ${{ steps.refs.outputs.rev_sha }}
           VAMD_SHA: ${{ steps.refs.outputs.vamd_sha }}
           MANDY_SHA: ${{ steps.refs.outputs.mandy_sha }}
@@ -319,6 +331,7 @@ jobs:
             --output "$GITHUB_OUTPUT" \
             "${FORCE_ARGS[@]}" \
             --package "foxhound=$FOX_REPO=$FOX_SHA" \
+            --package "arbor=$ARBOR_REPO=$ARBOR_SHA" \
             --package "revictory=$REV_REPO=$REV_SHA" \
             --package "victory-amd=$VAMD_REPO=$VAMD_SHA" \
             --package "mandy=$MANDY_REPO=$MANDY_SHA" \
@@ -482,6 +495,85 @@ jobs:
         with:
           name: asset-victory-foxhound
           path: dist/vic-foxhound-runtime.zip
+          if-no-files-found: error
+
+  build-victory-arbor:
+    name: Build Arbor-mix
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.channel == 'dev' && needs.prepare.outputs.packages_only == 'true' && needs.prepare.outputs.arbor_sha != '' && needs.prepare.outputs.arbor_build == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out Arbor-mix
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.ARBOR_REPO }}
+          ref: ${{ needs.prepare.outputs.arbor_sha }}
+          path: arbor
+
+      - name: Check out Vic runtime scripts
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ needs.prepare.outputs.vic_commit }}
+          path: vic-source
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: arbor
+
+      - name: Build Arbor-mix
+        working-directory: arbor
+        run: cargo build --locked --release -p victory
+
+      - name: Smoke test Arbor-mix launcher
+        working-directory: arbor
+        shell: pwsh
+        run: |
+          $bytes = [IO.File]::ReadAllBytes("target\release\victory.exe")
+          if ($bytes.Length -lt 1024) { throw "victory.exe is unexpectedly small" }
+          .\target\release\victory.exe play --help | Out-Host
+
+      - name: Bundle Arbor-mix runtime files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'dist\stage-arbor'
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force $stage | Out-Null
+
+          & .\vic-source\scripts\runtime\get-nvidia-sdks.ps1 -To (Join-Path $stage 'nvidia-sdk')
+          & .\vic-source\scripts\runtime\get-d3d12.ps1 -To (Join-Path $stage 'D3D12')
+
+          Copy-Item .\arbor\target\release\victory.exe (Join-Path $stage 'vic-arbor-victory.exe')
+          Copy-Item .\arbor\LICENSE (Join-Path $stage 'ARBOR-LICENSE.txt') -ErrorAction SilentlyContinue
+
+          @"
+          Arbor-mix runtime package
+          ========================
+          Includes the NVIDIA Streamline and Microsoft D3D12 runtime files
+          required by Arbor-mix. Their licence files are stored beside the DLLs.
+          Arbor-mix source: https://github.com/$env:ARBOR_REPO
+          Arbor-mix commit: ${{ needs.prepare.outputs.arbor_sha }}
+          Built by Vic: ${{ needs.prepare.outputs.version }}
+          "@ | Set-Content (Join-Path $stage 'RUNTIME-README.txt') -Encoding utf8
+
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'dist\vic-arbor-runtime.zip'
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+          $size = (Get-Item $zip).Length
+          if ($size -lt 40MB) { throw "Arbor-mix runtime archive is unexpectedly small: $size bytes" }
+          Write-Host ("Arbor-mix archive: {0:N1} MB" -f ($size / 1MB))
+
+      - name: Upload release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-victory-arbor
+          path: dist/vic-arbor-runtime.zip
           if-no-files-found: error
 
   build-victory-revictory:
@@ -770,11 +862,12 @@ jobs:
     needs:
       - prepare
       - build-victory-foxhound
+      - build-victory-arbor
       - build-victory-revictory
       - build-victory-amd-package
       - build-victory-mandy
       - build-victory-darner
-    if: always() && needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.packages_only == 'true' && needs.build-victory-foxhound.result != 'cancelled' && needs.build-victory-revictory.result != 'cancelled' && needs.build-victory-amd-package.result != 'cancelled' && needs.build-victory-mandy.result != 'cancelled' && needs.build-victory-darner.result != 'cancelled'
+    if: always() && needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.packages_only == 'true' && needs.build-victory-foxhound.result != 'cancelled' && needs.build-victory-arbor.result != 'cancelled' && needs.build-victory-revictory.result != 'cancelled' && needs.build-victory-amd-package.result != 'cancelled' && needs.build-victory-mandy.result != 'cancelled' && needs.build-victory-darner.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -806,6 +899,7 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           FINGERPRINT: ${{ needs.prepare.outputs.fingerprint }}
           FOX_SHA: ${{ needs.prepare.outputs.fox_sha }}
+          ARBOR_SHA: ${{ needs.prepare.outputs.arbor_sha }}
           REV_SHA: ${{ needs.prepare.outputs.rev_sha }}
           VAMD_SHA: ${{ needs.prepare.outputs.vamd_sha }}
           MANDY_SHA: ${{ needs.prepare.outputs.mandy_sha }}
@@ -835,6 +929,7 @@ jobs:
             fi
           }
           add_package release/victory-foxhound.json dist/vic-foxhound-runtime.zip foxhound "$FOX_SHA"
+          add_package release/victory-arbor.json dist/vic-arbor-runtime.zip arbor "$ARBOR_SHA"
           add_package release/victory-revictory.json dist/vic-revictory-runtime.zip revictory "$REV_SHA"
           add_package release/victory-victory-amd.json dist/vic-victory-amd-runtime.zip victory-amd "$VAMD_SHA"
           add_package release/victory-mandy.json dist/vic-mandy-runtime.zip mandy "$MANDY_SHA"
