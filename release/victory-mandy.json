@@ -1,11 +1,11 @@
 {
   "id": "mandy",
   "name": "Mandy",
-  "owner": "ProjectLeonida",
+  "owner": "leonida",
   "repo": "mandy",
-  "source_commit": "2172c1502c6c0bc0b57ba0065233852fb525f9a5",
+  "source_commit": "93b9d90a22c157fc2823390f3000d027c8ba3c4c",
   "source_branch": "main",
-  "source_url": "https://github.com/ProjectLeonida/mandy",
+  "source_url": "https://clearfieldswimming.com/leonida/mandy",
   "platform": "windows-x86_64",
   "license": "GPL-3.0-or-later",
   "launch": {
@@ -19,6 +19,30 @@
       "--execute"
     ],
     "parameters": [
+      {
+        "id": "console",
+        "label": "主机配置",
+        "group": "启动",
+        "help": "Series X 提供更高画质；Series S 更轻量，适合较小的显存。",
+        "control": {
+          "kind": "select",
+          "default": "series-x",
+          "choices": [
+            {
+              "label": "Series X（默认）",
+              "value": "series-x"
+            },
+            {
+              "label": "Series S（轻量）",
+              "value": "series-s"
+            }
+          ]
+        },
+        "apply": {
+          "kind": "value",
+          "arg": "--console"
+        }
+      },
       {
         "id": "display_mode",
         "label": "显示分辨率",
@@ -145,10 +169,10 @@
         "id": "upscaler",
         "label": "超分模式",
         "group": "画面与帧生成",
-        "help": "调整该分支的 Victory 运行参数。",
+        "help": "默认使用游戏标题自己的上采样；DLSS 需要本地带 DLSS 的构建，发行包不含。",
         "control": {
           "kind": "select",
-          "default": "dlss",
+          "default": "",
           "choices": [
             {
               "label": "DLSS",
@@ -159,7 +183,7 @@
               "value": "stretch"
             },
             {
-              "label": "",
+              "label": "默认（标题上采样）",
               "value": ""
             }
           ]
@@ -181,30 +205,26 @@
         "id": "dlss_quality",
         "label": "DLSS 质量",
         "group": "画面与帧生成",
-        "help": "调整该分支的 Victory 运行参数。",
+        "help": "DLSS 的画质档位；需要 DLSS 构建与 NVIDIA Streamline 文件。",
         "control": {
           "kind": "select",
           "default": "2",
           "choices": [
             {
-              "label": "关闭",
+              "label": "性能",
               "value": "0"
             },
             {
-              "label": "开启 / 1 帧",
+              "label": "平衡",
               "value": "1"
             },
             {
-              "label": "2 帧",
+              "label": "质量",
               "value": "2"
             },
             {
-              "label": "3 帧",
+              "label": "超级性能",
               "value": "3"
-            },
-            {
-              "label": "5",
-              "value": "5"
             }
           ]
         },
@@ -217,7 +237,7 @@
         "id": "frame_gen",
         "label": "DLSS 帧生成",
         "group": "画面与帧生成",
-        "help": "调整该分支的 Victory 运行参数。",
+        "help": "DLSS 帧生成倍数；需要 RTX 40/50 和 NVIDIA Streamline 文件。",
         "control": {
           "kind": "select",
           "default": "off",
@@ -237,6 +257,14 @@
             {
               "label": "4 帧",
               "value": "4"
+            },
+            {
+              "label": "5 帧",
+              "value": "5"
+            },
+            {
+              "label": "6 帧",
+              "value": "6"
             }
           ]
         },
@@ -271,39 +299,53 @@
         }
       },
       {
-        "id": "keyboard_pad",
-        "label": "键盘映射档位",
-        "group": "输入",
-        "help": "调整该分支的 Victory 运行参数。",
+        "id": "fullscreen",
+        "label": "无边框全屏",
+        "group": "显示",
+        "help": "从启动时使用无边框全屏；游戏中 Alt+Enter 也可以切换。",
         "control": {
           "kind": "toggle",
-          "default": true
+          "default": false
         },
         "apply": {
           "kind": "env",
-          "name": "LEONIDA_KEYBOARD_PAD"
+          "name": "LEONIDA_FULLSCREEN"
         }
       },
       {
-        "id": "skip_int3",
-        "label": "跳过 INT3",
-        "group": "输入",
-        "help": "调整该分支的 Victory 运行参数。",
+        "id": "fps_line",
+        "label": "顶部 FPS",
+        "group": "显示",
+        "help": "在画面顶部显示帧率。",
         "control": {
           "kind": "toggle",
-          "default": true
+          "default": false
         },
         "apply": {
           "kind": "env",
-          "name": "LEONIDA_SKIP_INT3"
+          "name": "LEONIDA_FPS_LINE"
+        }
+      },
+      {
+        "id": "ray_tracing",
+        "label": "硬件光线追踪",
+        "group": "画面与帧生成",
+        "help": "启用游戏的真实光追；第一次启动需要编译大量着色器，和帧生成不能同时使用。",
+        "control": {
+          "kind": "toggle",
+          "default": false
+        },
+        "apply": {
+          "kind": "env",
+          "name": "LEONIDA_BVH_BUILDER"
         }
       }
     ],
     "notes": [
-      "Mandy/Leonida D3D12 runtime.",
+      "Mandy/Leonida D3D12 runtime (clearfieldswimming.com).",
       "LEONIDA_DLSS_DIR, LEONIDA_STREAMLINE_DIR and LEONIDA_FIDELITYFX_DIR point at the bundled runtime files.",
-      "DLSS upscaling needs LEONIDA_UPSCALE=dlss; FSR 3 frame generation needs LEONIDA_FSR_FRAMEGEN=1.",
-      "Bundled NVIDIA Streamline, AMD FidelityFX and Microsoft D3D12 runtime files.",
+      "DLSS upscaling needs a build with the dlss feature and LEONIDA_UPSCALE=dlss; FSR 3 frame generation needs LEONIDA_FSR_FRAMEGEN=1.",
+      "The runtime CLI receives run --execute plus the selected options; the game path is appended by Vic.",
       "First start may translate shaders; this can take several minutes."
     ],
     "env": {
@@ -315,7 +357,8 @@
   "tags": [
     "Win10",
     "Win11",
-    "N卡"
+    "N卡",
+    "A卡"
   ],
   "notes": [
     "参数由 Vic 管理；不同版本的默认值可能随分支更新而变化。"

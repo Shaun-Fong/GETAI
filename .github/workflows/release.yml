@@ -45,8 +45,9 @@ env:
   REV_BRANCH: main
   VAMD_REPO: eikkapine/victory-amd
   VAMD_BRANCH: main
-  MANDY_REPO: ProjectLeonida/mandy
+  MANDY_REPO: leonida/mandy
   MANDY_BRANCH: main
+  MANDY_HOST: clearfieldswimming.com
   DARNER_REPO: TrustNo1/Darner
   DARNER_BRANCH: main
   DARNER_HOST: git.gtahub.st
@@ -172,7 +173,7 @@ jobs:
             if ! git ls-remote "https://github.com/${VAMD_REPO}.git" "refs/heads/${VAMD_BRANCH}" >/dev/null 2>&1; then
               VAMD_SHA=""
             fi
-            MANDY_SHA=$(git ls-remote "https://github.com/${MANDY_REPO}.git" "refs/heads/${MANDY_BRANCH}" 2>/dev/null | cut -f1 || true)
+            MANDY_SHA=$(git ls-remote "https://${MANDY_HOST}/${MANDY_REPO}.git" "refs/heads/${MANDY_BRANCH}" 2>/dev/null | cut -f1 || true)
             DARNER_SHA=$(git ls-remote "https://${DARNER_HOST}/${DARNER_REPO}.git" "refs/heads/${DARNER_BRANCH}" 2>/dev/null | cut -f1 || true)
             # A single unavailable fork must not block the other packages. An
             # empty SHA makes its build job skip; publish-packages preserves
@@ -718,11 +719,13 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Check out Mandy
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ env.MANDY_REPO }}
-          ref: ${{ needs.prepare.outputs.mandy_sha }}
-          path: mandy
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git clone --filter=blob:none --no-checkout "https://$env:MANDY_HOST/$env:MANDY_REPO.git" mandy
+          if ($LASTEXITCODE -ne 0) { throw "Could not clone Mandy" }
+          git -C mandy checkout --force "${{ needs.prepare.outputs.mandy_sha }}"
+          if ($LASTEXITCODE -ne 0) { throw "Could not check out Mandy commit" }
       - name: Check out Vic runtime scripts
         uses: actions/checkout@v4
         with:
@@ -737,14 +740,14 @@ jobs:
           workspaces: mandy/d3d12
       - name: Build Mandy
         working-directory: mandy/d3d12
-        run: cargo build --locked --release -p leonida
+        run: cargo build --locked --profile diag -p leonida --features diagnostics,mimalloc
       - name: Smoke test launcher
         working-directory: mandy/d3d12
         shell: pwsh
         run: |
-          $bytes = [IO.File]::ReadAllBytes("target\release\leonida.exe")
+          $bytes = [IO.File]::ReadAllBytes("target\diag\leonida.exe")
           if ($bytes.Length -lt 1024) { throw "leonida.exe is unexpectedly small" }
-          .\target\release\leonida.exe run --help | Out-Host
+          .\target\diag\leonida.exe run --help | Out-Host
       - name: Bundle Mandy runtime files
         shell: pwsh
         run: |
@@ -755,12 +758,13 @@ jobs:
           & .\vic-source\scripts\runtime\get-d3d12.ps1 -To (Join-Path $stage 'D3D12')
           & .\vic-source\scripts\runtime\get-nvidia-sdks.ps1 -To (Join-Path $stage 'nvidia-sdk')
           & .\vic-source\scripts\runtime\get-amd-fsr.ps1 -To (Join-Path $stage 'fidelityfx')
-          Copy-Item .\mandy\d3d12\target\release\leonida.exe (Join-Path $stage 'vic-mandy-leonida.exe')
+          & .\vic-source\scripts\runtime\get-dxc.ps1 -To $stage
+          Copy-Item .\mandy\d3d12\target\diag\leonida.exe (Join-Path $stage 'vic-mandy-leonida.exe')
           Copy-Item .\mandy\LICENSE (Join-Path $stage 'MANDY-LICENSE.txt') -ErrorAction SilentlyContinue
           @"
           Mandy runtime package
           =====================
-          Mandy source: https://github.com/$env:MANDY_REPO
+          Mandy source: https://$env:MANDY_HOST/$env:MANDY_REPO
           Mandy commit: ${{ needs.prepare.outputs.mandy_sha }}
           Built by Vic: ${{ needs.prepare.outputs.version }}
           First start may translate shaders for several minutes.
