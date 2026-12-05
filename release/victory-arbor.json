@@ -25,43 +25,242 @@
       "file_name": "game_scarlett_master.exe"
     },
     "base_args": [
-      "run",
-      "--console",
-      "series-s",
-      "--execute"
+      "run"
     ],
     "env": {
-      "VICTORY_AMBIENT_AIR": "1.5",
       "VICTORY_CACHE_DIR": "{localappdata}\\VIctory\\cache-pareto",
-      "VICTORY_TEXTURE_NO_WAIT": "1",
-      "VICTORY_RELAY": "2",
-      "VICTORY_WIDE_BACK": "1",
-      "VICTORY_CARD_REHASH_RUNS": "1",
-      "VICTORY_JOIN_COPIES": "1",
-      "VICTORY_INDIRECT_WINDOW": "1",
-      "VICTORY_RELAY_COPY": "1",
-      "VICTORY_CARD_STEPS": "2",
-      "VICTORY_INDIRECT_BATCH": "2",
-      "VICTORY_MAP_THREADS": "1",
-      "VICTORY_CARD_AWAKE": "1",
-      "VICTORY_SHOW_AFTER": "1",
-      "VICTORY_AMBIENT": "0.8",
-      "VICTORY_THIN": "1",
-      "VICTORY_JOIN_PARTS": "8",
-      "VICTORY_UPLOAD_AHEAD": "1",
-      "VICTORY_LEVELS_ON_DEMAND": "1",
-      "VICTORY_CARD_BUFFERS_MIN_KB": "64",
-      "VICTORY_LOG": "warn",
-      "VICTORY_TITLE_PRIORITIES": "0",
-      "VICTORY_D3D12_DRED": "light",
       "VICTORY_SKIP_PIPELINES": "none",
       "VICTORY_DPI_AWARE": "1",
-      "VICTORY_PANEL": "1",
       "VICTORY_STREAMLINE_DIR": "{package}/nvidia-sdk/Streamline/bin/x64"
     },
-    "parameters": [],
+    "parameters": [
+      {
+        "id": "console",
+        "label": "控制台模式",
+        "help": "Arbor 的运行时控制台。series-s 为官方脚本默认值。",
+        "group": "启动",
+        "control": {
+          "kind": "select",
+          "default": "series-s",
+          "choices": [
+            { "label": "Series S", "value": "series-s" },
+            { "label": "Series X", "value": "series-x" }
+          ]
+        },
+        "apply": { "kind": "value", "arg": "--console" }
+      },
+      {
+        "id": "execute",
+        "label": "启动后执行",
+        "help": "追加 --execute，进入游戏而不是停在准备界面。",
+        "group": "启动",
+        "control": { "kind": "toggle", "default": true },
+        "apply": { "kind": "flag", "arg": "--execute", "when": "true" }
+      },
+      {
+        "id": "panel",
+        "label": "显示 FPS / 统计",
+        "help": "左上角显示 FPS 与帧时间信息，等价于 VICTORY_PANEL=1。",
+        "group": "显示",
+        "control": { "kind": "toggle", "default": true },
+        "apply": { "kind": "env", "name": "VICTORY_PANEL" }
+      },
+      {
+        "id": "title_priorities",
+        "label": "标题优先级日志",
+        "help": "输出标题线程优先级信息，等价于 VICTORY_TITLE_PRIORITIES=1。",
+        "group": "显示",
+        "control": { "kind": "toggle", "default": false },
+        "apply": { "kind": "env", "name": "VICTORY_TITLE_PRIORITIES" }
+      },
+      {
+        "id": "texture_no_wait",
+        "label": "纹理不等待",
+        "help": "不等待纹理上传完成，减少首帧等待。",
+        "group": "渲染与性能",
+        "control": { "kind": "toggle", "default": true },
+        "apply": { "kind": "env", "name": "VICTORY_TEXTURE_NO_WAIT" }
+      },
+      {
+        "id": "relay",
+        "label": "Relay 队列",
+        "help": "异步中继队列深度，官方脚本默认为 2。",
+        "group": "渲染与性能",
+        "control": { "kind": "number", "default": 2, "min": 0, "max": 8, "step": 1 },
+        "apply": { "kind": "env", "name": "VICTORY_RELAY" }
+      },
+      {
+        "id": "relay_copy",
+        "label": "Relay 复制",
+        "help": "允许中继路径直接复制资源。",
+        "group": "渲染与性能",
+        "control": { "kind": "toggle", "default": true },
+        "apply": { "kind": "env", "name": "VICTORY_RELAY_COPY" }
+      },
+      {
+        "id": "indirect_window",
+        "label": "间接绘制窗口",
+        "help": "合并间接绘制的观察窗口，降低 CPU 提交开销。",
+        "group": "渲染与性能",
+        "control": { "kind": "toggle", "default": true },
+        "apply": { "kind": "env", "name": "VICTORY_INDIRECT_WINDOW" }
+      },
+      {
+        "id": "indirect_batch",
+        "label": "间接绘制批大小",
+        "help": "每次提交的间接绘制批大小，官方默认为 2。",
+        "group": "渲染与性能",
+        "control": { "kind": "number", "default": 2, "min": 1, "max": 16, "step": 1 },
+        "apply": { "kind": "env", "name": "VICTORY_INDIRECT_BATCH" }
+      },
+      {
+        "id": "upload_ahead",
+        "label": "提前上传",
+        "help": "提前提交资源上传，降低场景切换卡顿。",
+        "group": "渲染与性能",
+        "control": { "kind": "toggle", "default": true },
+        "apply": { "kind": "env", "name": "VICTORY_UPLOAD_AHEAD" }
+      },
+      {
+        "id": "wide_back",
+        "label": "宽后备缓冲",
+        "help": "使用更宽的后备缓冲以减少带宽压力。",
+        "group": "渲染与性能",
+        "control": { "kind": "toggle", "default": true },
+        "apply": { "kind": "env", "name": "VICTORY_WIDE_BACK" }
+      },
+      {
+        "id": "levels_on_demand",
+        "label": "按需加载关卡",
+        "help": "仅在需要时上传关卡资源。",
+        "group": "渲染与性能",
+        "control": { "kind": "toggle", "default": true },
+        "apply": { "kind": "env", "name": "VICTORY_LEVELS_ON_DEMAND" }
+      },
+      {
+        "id": "card_steps",
+        "label": "卡片步数",
+        "help": "每帧卡片更新的步数，官方默认为 2。",
+        "group": "渲染与性能",
+        "control": { "kind": "number", "default": 2, "min": 1, "max": 8, "step": 1 },
+        "apply": { "kind": "env", "name": "VICTORY_CARD_STEPS" }
+      },
+      {
+        "id": "card_rehash_runs",
+        "label": "卡片重哈希次数",
+        "help": "卡片哈希表重建次数。",
+        "group": "渲染与性能",
+        "control": { "kind": "number", "default": 1, "min": 0, "max": 8, "step": 1 },
+        "apply": { "kind": "env", "name": "VICTORY_CARD_REHASH_RUNS" }
+      },
+      {
+        "id": "card_awake",
+        "label": "卡片常驻唤醒",
+        "help": "保持卡片缓存处于唤醒状态。",
+        "group": "渲染与性能",
+        "control": { "kind": "toggle", "default": true },
+        "apply": { "kind": "env", "name": "VICTORY_CARD_AWAKE" }
+      },
+      {
+        "id": "card_buffers_min_kb",
+        "label": "卡片缓冲下限 (KB)",
+        "help": "卡片缓冲区最小尺寸，官方默认为 64 KB。",
+        "group": "渲染与性能",
+        "control": { "kind": "number", "default": 64, "min": 0, "max": 1024, "step": 16 },
+        "apply": { "kind": "env", "name": "VICTORY_CARD_BUFFERS_MIN_KB" }
+      },
+      {
+        "id": "join_copies",
+        "label": "合并复制",
+        "help": "将相邻资源复制合并提交。",
+        "group": "渲染与性能",
+        "control": { "kind": "toggle", "default": true },
+        "apply": { "kind": "env", "name": "VICTORY_JOIN_COPIES" }
+      },
+      {
+        "id": "join_parts",
+        "label": "合并分段数",
+        "help": "合并提交时的分段数量，官方默认为 8。",
+        "group": "渲染与性能",
+        "control": { "kind": "number", "default": 8, "min": 1, "max": 32, "step": 1 },
+        "apply": { "kind": "env", "name": "VICTORY_JOIN_PARTS" }
+      },
+      {
+        "id": "map_threads",
+        "label": "映射线程数",
+        "help": "资源映射工作线程数，官方默认为 1。",
+        "group": "渲染与性能",
+        "control": { "kind": "number", "default": 1, "min": 1, "max": 16, "step": 1 },
+        "apply": { "kind": "env", "name": "VICTORY_MAP_THREADS" }
+      },
+      {
+        "id": "show_after",
+        "label": "显示延迟",
+        "help": "首帧显示前的等待帧数。",
+        "group": "显示",
+        "control": { "kind": "number", "default": 1, "min": 0, "max": 16, "step": 1 },
+        "apply": { "kind": "env", "name": "VICTORY_SHOW_AFTER" }
+      },
+      {
+        "id": "ambient",
+        "label": "环境光强度",
+        "help": "基础环境光强度，官方默认为 0.8。",
+        "group": "画质",
+        "control": { "kind": "decimal", "default": 0.8, "min": 0.0, "max": 4.0, "step": 0.1 },
+        "apply": { "kind": "env", "name": "VICTORY_AMBIENT" }
+      },
+      {
+        "id": "ambient_air",
+        "label": "空气环境光",
+        "help": "空气散射环境光强度，官方默认为 1.5。",
+        "group": "画质",
+        "control": { "kind": "decimal", "default": 1.5, "min": 0.0, "max": 4.0, "step": 0.1 },
+        "apply": { "kind": "env", "name": "VICTORY_AMBIENT_AIR" }
+      },
+      {
+        "id": "thin",
+        "label": "稀薄几何",
+        "help": "启用 Arbor 的稀薄几何优化。",
+        "group": "画质",
+        "control": { "kind": "toggle", "default": true },
+        "apply": { "kind": "env", "name": "VICTORY_THIN" }
+      },
+      {
+        "id": "d3d12_dred",
+        "label": "D3D12 DRED",
+        "help": "GPU 设备丢失时输出更多诊断信息。",
+        "group": "调试",
+        "control": {
+          "kind": "select",
+          "default": "light",
+          "choices": [
+            { "label": "关闭", "value": "0" },
+            { "label": "基础", "value": "light" },
+            { "label": "完整", "value": "1" }
+          ]
+        },
+        "apply": { "kind": "env", "name": "VICTORY_D3D12_DRED" }
+      },
+      {
+        "id": "log",
+        "label": "日志等级",
+        "help": "Arbor 运行时日志详细程度。",
+        "group": "调试",
+        "control": {
+          "kind": "select",
+          "default": "warn",
+          "choices": [
+            { "label": "错误", "value": "error" },
+            { "label": "警告", "value": "warn" },
+            { "label": "信息", "value": "info" },
+            { "label": "调试", "value": "debug" }
+          ]
+        },
+        "apply": { "kind": "env", "name": "VICTORY_LOG" }
+      }
+    ],
     "notes": [
-      "默认使用 Arbor 官方 run 参数，并启用其推荐的环境变量。",
+      "启动参数可在「Victory设置」中按版本调整。",
       "F1 可打开 Arbor 的运行时设置；F3 可切换左上角统计信息。",
       "首次启动会预编译管线，可能需要较长时间。",
       "NVIDIA DLSS / Streamline 运行库与 DX 编译器运行库已随包附带。"
