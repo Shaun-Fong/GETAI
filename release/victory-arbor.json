@@ -1,0 +1,42 @@
+{
+  "id": "arbor",
+  "name": "Arbor-mix",
+  "owner": "0Arbor0",
+  "repo": "Arbor-mix",
+  "source_commit": "350fbe0e9077f8d502fb3d9b36976da550292570",
+  "source_branch": "main",
+  "source_url": "https://github.com/0Arbor0/Arbor-mix",
+  "platform": "windows-x86_64",
+  "license": "GPL-3.0-or-later",
+  "tags": [
+    "Win10",
+    "Win11",
+    "N卡"
+  ],
+  "notes": [
+    "Arbor-mix 是面向 NVIDIA RTX 的 Victory 分支，包含画质与 DLSS 预设调整。",
+    "仅支持 NVIDIA 显卡；AMD 显卡请使用其他分支。",
+    "首次启动会预编译管线，耗时较长，之后启动会复用缓存。"
+  ],
+  "launch": {
+    "executable": "vic-arbor-victory.exe",
+    "game": {
+      "label": "GTA VI",
+      "file_name": "game_scarlett_master.exe"
+    },
+    "base_args": [
+      "play"
+    ],
+    "env": {
+      "VICTORY_DPI_AWARE": "1",
+      "VICTORY_PANEL": "1",
+      "VICTORY_STREAMLINE_DIR": "{package}/nvidia-sdk/Streamline/bin/x64"
+    },
+    "parameters": [],
+    "notes": [
+      "F1 可打开 Arbor 的运行时设置；F3 可切换左上角统计信息。",
+      "首次启动会预编译管线，可能需要较长时间。",
+      "NVIDIA DLSS / Streamline 运行库已随包附带。"
+    ]
+  }
+}
